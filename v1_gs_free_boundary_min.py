@@ -1,23 +1,23 @@
 """Minimal free-boundary rigid-rotor GS solver for Q-REX (half domain z >= 0, up-down symmetric).
 Delta* psi = -mu0 r J,  J = -lam p0 r exp(-lam psi) inside the vessel,  psi = psi_ext + psi_pl.
-Geometry from jtpaquet/FRCvisualization (frc_viz.chamber, frc_viz.scene, frc_viz.coil)."""
+Vessel from jtpaquet/FRCvisualization (frc_viz.chamber). Bias coils from the DC field scan (measurements/bias_coils)."""
 import numpy as np, scipy.sparse as sp
 from scipy.sparse.linalg import splu
 from scipy.special import ellipk, ellipe
 from scipy.optimize import brentq
 
 mu0, e = 4e-7 * np.pi, 1.602e-19
-B0 = 20e-4                        # bias Bz at the vessel centre (0, 0) [T]; negative for shot 4930
+I_coil = 8.31                     # bias coil current [A]: shots 4930/4931 (5 batteries, no shunt) -> 16.9 G at the centre; negative for shot 4930
 T_eV = 5.0                        # Te + Ti [eV]        (placeholder)
 lam = 2 * np.pi * 249.3e3 / T_eV  # e*omega_e/T [1/Wb], synchronous electrons
 n_ratio = 3.0                     # n(O-point)/n(separatrix), sets plasma strength
 
 # Vessel main body: 315.0 mm diameter x 475.4 mm tall (plasma allowed inside).
 Rv, Zv = 0.1575, 0.2377
-# Bias coils: 150 turns each of AWG18 (15 x 10, packed bundle ~1.7 x 1.2 cm, uniform J), same winding
-# sense. Radius and position fitted to the measured on-axis DC profile (4.0 G centre, peaks at +-25 cm,
-# rms error 0.06 G): mean radius 16 cm, centred at z = +-25 cm.
-a_c, z_c, w_c, h_c, N_turns = 0.16, 0.25, 0.017, 0.012, 150
+# Bias coils (measurements/bias_coils): two uniform-J rectangles, r = 15.60-17.35 cm, z = +-(24.22-26.20) cm, each
+# carrying N_turns * I_coil in the same sense. N_turns = 163 effective turns comes from the fit to the DC scan
+# (shots 4949-5178), with I read on the 0.25 ohm shunt, so the shunt calibration cancels (field within ~2%).
+R_in_c, R_out_c, z_lo_c, z_hi_c, N_turns = 0.1560, 0.1735, 0.2422, 0.2620, 163
 
 # Computational domain = 2x vessel, 0.5 cm cells.
 h = 0.005
@@ -61,12 +61,22 @@ def solve(mask, Jc, M):
     rhs[bnd] = M @ Jc
     return lu.solve(rhs.ravel()).reshape(Nr, Nz)
 
-# psi_ext: the coil pair as uniform J over each winding rectangle (mirror gives the z < 0 coil).
-coil = (np.abs(R - a_c) <= w_c / 2) & (np.abs(Z - z_c) <= h_c / 2)
-w_coil, M_coil = sources(coil)
-psi_ext1 = solve(coil, np.full(coil.sum(), N_turns / w_coil.sum()), M_coil)   # 1 A per turn
-I_turn = B0 / (2 * psi_ext1[1, 0] / h**2)            # Bz on axis ~ 2 psi / r^2
-psi_ext = I_turn * psi_ext1
+# psi_ext: computed once on every node (not gridded: the bundle is only 3-4 cells), as a Green's sum over 8 x 8
+# Gauss-Legendre filaments per coil rectangle (|B| to 1e-6 in the vessel). The mirror gives the z < 0 coil.
+xg, wg = np.polynomial.legendre.leggauss(8)
+rf, zf = [a.ravel() for a in np.meshgrid((R_in_c + R_out_c + (R_out_c - R_in_c) * xg) / 2,
+                                        (z_lo_c + z_hi_c + (z_hi_c - z_lo_c) * xg) / 2, indexing="ij")]
+wf = np.outer(wg, wg).ravel() / 4                    # fraction of the coil current in each filament (sums to 1)
+I_fil = N_turns * I_coil * wf
+Rp = np.where(R > 0, R, h)[..., None]                # axis: psi = 0, set below
+psi_ext = np.sum(I_fil * (G(Rp, Z[..., None], rf, zf) + G(Rp, Z[..., None], rf, -zf)), axis=-1)
+psi_ext[0] = 0.0
+
+def Bz_axis(zq):
+    """Exact vacuum Bz [T] on the axis at height zq, from the filaments."""
+    return sum(np.sum(I_fil * mu0 * rf**2 / (2 * (rf**2 + (zq - s * zf) ** 2) ** 1.5)) for s in (1, -1))
+
+B0 = Bz_axis(0.0)                                    # bias field at the vessel centre [T]
 
 # Step 2: Picard iteration on the plasma. Fix psi at the O-point; the current amplitude A follows.
 cell = (R > 0) & (R < Rv) & (Z < Zv)
@@ -85,7 +95,7 @@ pressure = {"Rigid rotor": lambda ps, A: A / lam * np.exp(-lam * (ps - psi_O)),
 def force_residual(psi, A, f):
     """|J x B - grad p| / |grad p| (rms over plasma cells), with J from Ampere, J = -Delta* psi / (mu0 r).
     grad p = p'(psi) grad psi with p' = J_model / r, so the residual reduces to |J - J_model| |B|."""
-    J_amp = -(L @ psi.ravel()).reshape(Nr, Nz)[cell] / (mu0 * rc)
+    J_amp = -(L @ (psi - psi_ext).ravel()).reshape(Nr, Nz)[cell] / (mu0 * rc)   # Delta* psi_ext = 0 in the vessel
     J_mod = -A * rc * f
     B = np.hypot(np.gradient(psi, h, axis=0), np.gradient(psi, h, axis=1))[cell] / rc
     return np.sqrt(np.sum(((J_amp - J_mod) * B) ** 2 * w) / np.sum((J_mod * B) ** 2 * w))
@@ -110,8 +120,8 @@ sol["Rigid rotor"] = equilibrium(profiles["Rigid rotor"], psi_ext)
 sol["Solov'ev"] = equilibrium(profiles["Solov'ev"], sol["Rigid rotor"][0])  # start from the rigid rotor
 
 iv = round(Zv / h)
-print(f"coils: {I_turn:.1f} A/turn for {1e4 * B0:.0f} G at centre, "
-      f"vacuum Bz on axis at vessel end = {2e4 * psi_ext[1, iv] / h**2:.1f} G")
+print(f"coils: {N_turns} x {I_coil:.2f} A -> Bz = {1e4 * B0:.2f} G at centre, "
+      f"vacuum Bz on axis at vessel end = {1e4 * Bz_axis(Zv):.1f} G")
 for name, (ps, A, its, res) in sol.items():
     mid = ps[:, 0]; iO = mid.argmin()
     Rs = np.interp(0, mid[iO:], r[iO:])
@@ -159,8 +169,8 @@ for k, (title, ps, (n, Jt, Bz), _) in enumerate(states):
     ax.add_patch(Rectangle((-100 * Rv, -100 * Zv), 200 * Rv, 200 * Zv, fill=False, lw=1.2, ec="k"))
     for sx in (-1, 1):
         for sz in (-1, 1):
-            ax.add_patch(Rectangle((100 * (sx * a_c - w_c / 2), 100 * (sz * z_c - h_c / 2)),
-                                   100 * w_c, 100 * h_c, color="#b45309", zorder=5))
+            ax.add_patch(Rectangle((100 * (R_in_c if sx > 0 else -R_out_c), 100 * (z_lo_c if sz > 0 else -z_hi_c)),
+                                   100 * (R_out_c - R_in_c), 100 * (z_hi_c - z_lo_c), color="#b45309", zorder=5))
     ax.axvline(100 * r[iO], color="0.5", ls=":", lw=1)  # axial cut at the O-point radius
     if k > 0:                                      # total plasma current, both halves
         title += f"\nI$_p$ = {2 * np.sum(Jt[cell] * w):.0f} A"
@@ -199,7 +209,7 @@ for col, (label, q, scale) in enumerate(cuts):
     axz.set_xlabel(f"z (cm), at r = R$_0$ = {100 * r[iO]:.1f} cm")
     if col == 0:
         axr.legend(frameon=False, fontsize=8)
-fig.suptitle(f"B$_0$ = {1e4 * B0:.0f} G (I = {I_turn:.1f} A/turn), T = {T_eV} eV, n$_O$/n$_{{sep}}$ = {n_ratio:g} "
+fig.suptitle(f"B$_0$ = {1e4 * B0:.1f} G (I = {I_coil:.2f} A x {N_turns} turns), T = {T_eV} eV, n$_O$/n$_{{sep}}$ = {n_ratio:g} "
              f"(same trapped flux for both profiles). Orange contour: separatrix. Brown: coils. Black: vessel.",
              fontsize=10)
 fig.savefig("v1_gs_free_boundary.png", dpi=130)
