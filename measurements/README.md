@@ -43,3 +43,26 @@ Common shot conditions: RMF at 249.3 kHz (measured f₀ ≈ 248.1 kHz), 43% duty
 - **Hall sensor calibration.** It does not cancel: it enters both the coil fit and the sensor reading.
 - **Residuals at z = 84–92 cm.** The fit residuals jump between neighbouring points there, which suggests a probe position error. The B/I = 2.93 G/A crossing at 69.5 cm is outside that region.
 - **Coil current during the shots.** It was not measured. It is inferred from the scan, and the batteries sag by about 3% over a long series.
+
+## Hall probe (`hall_probe/`)
+
+The three-axis Hall probe that measured the bias field: its calibration, its circuits and the figures of the article draft. Only processed data are kept here. The raw calibration runs (`hs_calib_data_{x,y,z}/*.csv`, `field_{X,Y,Z}/*.h5`) and the raw scan shots 4949–5178 are not in the repository.
+
+| File | Content |
+|---|---|
+| `calibration_dc/Summary_calib_{x,y,z}.csv` | DC calibration, 2026-12-02: one row per run (30 per Helmholtz pair, ±1–15 V supply), with the coil current step, the field step (µT) and the step of each channel (mV), from the coil-on minus coil-off averages. |
+| `calibration_dc/Calibration_factors.csv`, `Calibration_matrix.csv`, `Calibration_matrix_inverse.csv` | DC sensitivity matrix S (mV/µT, V = S B) from linear fits, and its inverse. Coil constants 1.110, 1.383 and 0.963 G/A (±0.005). |
+| `calibration_dc/DC_sensitivity_mV_per_G.csv` | The same fits in mV/G, as in the article table. |
+| `calibration_ac/Summary_calib_AC_{X,Y,Z}.csv` | AC calibration: one row per frequency (50 points, 1–300 kHz target), with sine-fit amplitude, gain and phase of each channel. |
+| `calibration_ac/Calibration_factors_AC.csv`, `Calibration_matrix_AC.csv`, `Calibration_matrix_inverse_AC.csv` | Complex sensitivity S(f) in mV/G and its inverse, per frequency. |
+| `figures/` | Sensor board renders, the simplified amplifier channel schematic, the DC measurement circuits and the data figures (PDF and PNG). |
+| `scripts/` | `render_board.py` + `sexp.py` (3D render of the KiCad sensor board), `schematic_channel.py` and `schematic_circuits.py` (schemdraw), `make_figures.py` (data figures). |
+
+Results:
+
+- **DC sensitivity:** x 71.2 ± 0.4, y 68.1 ± 0.3 and z 68.0 ± 0.4 mV/G, R² > 0.9998. Condition number of S: 1.33.
+- **Cross-axis pickup:** the y channel picks up 26% of the Z field and the x channel 7.6%; the rest is below 2%. The two upright EQ-730L sensors (x, y) lean toward the board normal, by about 15° for y. On the Q-REX axis, the field is purely axial, so this does not affect the bias scan.
+- **AC response:** flat at 70–72 mV/G up to a few kHz, −3 dB at 10.6–11.3 kHz (simulated ladder 11.2 kHz), −90° at 11.8–12.8 kHz, and a floor of 1–2 mV/G near 250 kHz (pickup).
+- **AC channel names:** the AC files call the channels `bdot_x/y/z`. On axis, coil X maps to `bdot_x`, coil Y to `bdot_z` and coil Z to `bdot_y`, so `bdot_y` and `bdot_z` are swapped relative to the DC `HS_y` and `HS_z`.
+
+To rebuild the figures: `python hall_probe/scripts/make_figures.py "<2026-12-02 - HS calib folder>" measurements <out_dir>`. The raw-run figure (`dc_calib_raw`) needs the raw run `hs_calib_data_x/15v.csv` from the calibration folder.
