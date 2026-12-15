@@ -55,14 +55,27 @@ The three-axis Hall probe that measured the bias field: its calibration, its cir
 | `calibration_dc/DC_sensitivity_mV_per_G.csv` | The same fits in mV/G, as in the article table. |
 | `calibration_ac/Summary_calib_AC_{X,Y,Z}.csv` | AC calibration: one row per frequency (50 points, 1–300 kHz target), with sine-fit amplitude, gain and phase of each channel. |
 | `calibration_ac/Calibration_factors_AC.csv`, `Calibration_matrix_AC.csv`, `Calibration_matrix_inverse_AC.csv` | Complex sensitivity S(f) in mV/G and its inverse, per frequency. |
-| `figures/` | Sensor board renders, the simplified amplifier channel schematic, the DC measurement circuits and the data figures (PDF and PNG). |
-| `scripts/` | `render_board.py` + `sexp.py` (3D render of the KiCad sensor board), `schematic_channel.py` and `schematic_circuits.py` (schemdraw), `make_figures.py` (data figures). |
+| `calibration_dc/Sensor_tilt.csv` | Tilt of each sensor from its nominal axis, from the rows of S: θ = arccos(S_ii/\|S_i\|), errors by Monte Carlo over the S uncertainties, and the unit sensitivity direction. |
+| `kicad/` | KiCad 7 schematics: one amplifier channel (`amplifier_channel.kicad_sch`, simplified from the board) and the Helmholtz sine driver for the AC calibration (`hh_driver.kicad_sch`, from `HH_driver_5_turns_square.asc`). Netlists checked against the board and the LTspice file. |
+| `figures/` | Sensor board renders, the amplifier channel and HH driver schematics (exported from `kicad/`), shot 4931 with its averaging windows (`hall_shot_4931`) and the data figures (PDF and PNG). |
+| `scripts/` | `render_board.py` + `sexp.py` (3D render of the KiCad sensor board); `kisch.py` (minimal KiCad schematic writer), `amp_sch.py` and `driver_sch.py` (write the two schematics), `ki_export.sh` (cropped PDF, PNG and netlist with kicad-cli); `make_figures.py` (calibration and field figures); `grab.py` + `eq_figs.py` (shot and equilibrium figures, see below). |
 
 Results:
 
 - **DC sensitivity:** x 71.2 ± 0.4, y 68.1 ± 0.3 and z 68.0 ± 0.4 mV/G, R² > 0.9998. Condition number of S: 1.33.
-- **Cross-axis pickup:** the y channel picks up 26% of the Z field and the x channel 7.6%; the rest is below 2%. The two upright EQ-730L sensors (x, y) lean toward the board normal, by about 15° for y. On the Q-REX axis, the field is purely axial, so this does not affect the bias scan.
+- **Sensors:** AKM EQ-730L for x and y (upright SIP), EQ-430L for z (flat). Cable: SFTP Cat 7, shield grounded at the amplifier end.
+- **Cross-axis pickup and tilt:** the y channel picks up 26% of the Z field and the x channel 7.6%; the rest is below 2%. As tilts: x 4.35 ± 0.14°, y 14.80 ± 0.15°, z 0.52 ± 0.08°. The flat z sensor shows the board sits square in the jig, so the two upright sensors lean toward the board normal. On the Q-REX axis, the field is purely axial, so this does not affect the bias scan.
 - **AC response:** flat at 70–72 mV/G up to a few kHz, −3 dB at 10.6–11.3 kHz (simulated ladder 11.2 kHz), −90° at 11.8–12.8 kHz, and a floor of 1–2 mV/G near 250 kHz (pickup).
 - **AC channel names:** the AC files call the channels `bdot_x/y/z`. On axis, coil X maps to `bdot_x`, coil Y to `bdot_z` and coil Z to `bdot_y`, so `bdot_y` and `bdot_z` are swapped relative to the DC `HS_y` and `HS_z`.
 
 To rebuild the figures: `python hall_probe/scripts/make_figures.py "<2026-12-02 - HS calib folder>" measurements <out_dir>`. The raw-run figure (`dc_calib_raw`) needs the raw run `hs_calib_data_x/15v.csv` from the calibration folder.
+
+Schematics: `python hall_probe/scripts/amp_sch.py <dir>` (or `driver_sch.py`), then `hall_probe/scripts/ki_export.sh <dir>/<name>.kicad_sch <out>`. Needs KiCad 7 and its symbol library in `/usr/share/kicad/symbols`.
+
+Shot and equilibrium figures (`hall_probe/figures/hall_shot_4931`, `equilibrium_figures/eq_*`): from a scratch folder, `python <repo>/measurements/hall_probe/scripts/grab.py <repo>` (runs v1 and v2, writes `eq.pkl`), then `python <repo>/measurements/hall_probe/scripts/eq_figs.py eq.pkl <repo>/measurements <out_dir>`.
+
+**Shot 4931 windows:** offset 0–15 ms, vacuum bias 40–80 ms (50 samples at 0.8 ms), before the RMF turns on at 90 ms; plasma 200–380 ms.
+
+## Equilibrium figures (`equilibrium_figures/`)
+
+Flux maps and midplane profiles of the vacuum field and the v1 (rigid rotor, Solov'ev) and v2 (torque balance) equilibria, and the axial Hall field in shots 4930/4931, as used in the equilibrium paper draft.
