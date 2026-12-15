@@ -26,7 +26,8 @@ Options (see IDEAS below), each idea adds to the previous one:
                              balance (~1.6 eV): e-i friction then caps the current below the 22 uWb of v2
                 'power'      fixed absorbed RMF power P_in: n_O is an output too
 """
-import contextlib, io, os, runpy, tempfile
+import contextlib, io, runpy, tempfile
+from collections import defaultdict
 from pathlib import Path
 import numpy as np, scipy.sparse as sp
 from scipy.sparse.linalg import splu, eigsh, spsolve
@@ -51,8 +52,7 @@ BASE = dict(
     K0_mob=1.53e-4,               # reduced mobility of Ar+ in Ar [m^2/(V s)], low field (Ellis et al. 1976)
     norm="nO", collisions="v2", wall="dirichlet", power_balance=False, omega="const", rmf="uniform",
 )
-IDEAS = {}
-IDEAS[1] = dict(BASE)
+IDEAS = {1: dict(BASE)}
 IDEAS[2] = {**IDEAS[1], "collisions": "lieberman", "wall": "bohm", "power_balance": True}
 IDEAS[3] = {**IDEAS[2], "omega": "psi"}
 IDEAS[4] = {**IDEAS[3], "rmf": "penetration"}
@@ -66,8 +66,14 @@ R_dom, Z_dom = 2 * Rv, round(2 * Zv / h) * h
 Nr, Nz = round(R_dom / h) + 1, round(Z_dom / h) + 1
 r, z = np.linspace(0, R_dom, Nr), np.linspace(0, Z_dom, Nz)
 R, Z = np.meshgrid(r, z, indexing="ij")
-Ntot, idx = Nr * Nz, np.arange(Nr * Nz).reshape(Nr, Nz)
+idx = np.arange(Nr * Nz).reshape(Nr, Nz)
 z_sensor = 0.098                   # Hall sensor, on the axis [m]
+
+
+def assemble(rows, cols, vals, n):
+    """Sparse n x n matrix from lists of (row, column, value) arrays; repeated entries are summed."""
+    cat = lambda arrays: np.concatenate([np.ravel(a) for a in arrays])
+    return sp.csc_matrix((cat(vals), (cat(rows), cat(cols))), shape=(n, n))
 
 
 def G(rp, zp, rc, zc):
@@ -77,16 +83,15 @@ def G(rp, zp, rc, zc):
     return mu0 / (np.pi * k) * np.sqrt(rp * rc) * ((1 - m / 2) * ellipk(m) - ellipe(m))
 
 
+# GS operator psi_rr - psi_r / r + psi_zz, mirror at z = 0, Dirichlet on the axis and on the outer boundary
 I_, J_ = [a.ravel() for a in np.meshgrid(np.arange(1, Nr - 1), np.arange(Nz - 1), indexing="ij")]
 k0, ri, lo = idx[I_, J_], r[I_], J_ > 0
-rows = [k0, k0, k0, k0, k0[lo]]
-cols = [k0, idx[I_ + 1, J_], idx[I_ - 1, J_], idx[I_, J_ + 1], idx[I_[lo], J_[lo] - 1]]
-vals = [np.full(k0.size, -4 / h**2), 1 / h**2 - 1 / (2 * h * ri), 1 / h**2 + 1 / (2 * h * ri),
-        np.where(J_ == 0, 2, 1) / h**2, np.full(lo.sum(), 1 / h**2)]
 dirich = (R == 0) | (R == R_dom) | (Z == Z_dom)
-rows.append(idx[dirich]); cols.append(idx[dirich]); vals.append(np.ones(dirich.sum()))
-Lop = sp.csc_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(Ntot, Ntot))
-lu = splu(Lop)
+lu = splu(assemble(
+    [k0, k0, k0, k0, k0[lo], idx[dirich]],
+    [k0, idx[I_ + 1, J_], idx[I_ - 1, J_], idx[I_, J_ + 1], idx[I_[lo], J_[lo] - 1], idx[dirich]],
+    [np.full(k0.size, -4 / h**2), 1 / h**2 - 1 / (2 * h * ri), 1 / h**2 + 1 / (2 * h * ri),
+     np.where(J_ == 0, 2, 1) / h**2, np.full(lo.sum(), 1 / h**2), np.ones(dirich.sum())], Nr * Nz))
 bnd = dirich & (R > 0)
 rb, zb = R[bnd][:, None], Z[bnd][:, None]
 
@@ -115,6 +120,14 @@ def coil_psi(I_coil, N_turns):
 
 psi_ext = coil_psi(BASE["I_coil"], BASE["N_turns"])
 
+
+def bz(psi):
+    """B_z = (1/r) dpsi/dr on the grid; on the axis 2 psi(h) / h^2."""
+    Bz = np.gradient(psi, h, axis=0) / np.where(R > 0, R, 1)
+    Bz[0] = 2 * psi[1] / h**2
+    return Bz
+
+
 # ---------------------------------------------------------------- finite volumes on the vessel nodes (particles)
 nr_v, nz_v = int(np.sum(r < Rv)), int(np.sum(z < Zv))      # 32 x 48 nodes, axis and midplane included
 ves = (R < Rv) & (Z < Zv)
@@ -127,6 +140,12 @@ d_rw, d_zw = Rv - rv[-1], Zv - zv[-1]                         # node-to-wall dis
 pid = np.arange(nr_v * nz_v).reshape(nr_v, nz_v)
 
 
+def on_grid(Fv, fill=0.0):
+    """Vessel-node field -> whole grid, `fill` outside the vessel."""
+    F = np.full((Nr, Nz), fill); F[:nr_v, :nz_v] = Fv
+    return F
+
+
 def _face_coef(Ua, Ub):
     """1 / log-mean of exp(U) over a face (Scharfetter-Gummel: exact for U linear between the nodes)."""
     d = Ub - Ua
@@ -135,33 +154,27 @@ def _face_coef(Ua, Ub):
 
 
 def particle_eigen(U, D, wall, uB):
-    """Lowest eigenpair of -div(D e^-U grad g) = nu e^-U g on the vessel, wall sink. Returns nu, n shape, wall fluxes."""
+    """Lowest eigenpair of -div(D e^-U grad g) = nu e^-U g on the vessel, wall sink.
+    Returns nu, the density shape n (max 1) and the share of the wall loss through the end walls."""
     U = U - U.min()
-    rows, cols, vals = [], [], []
-    diag = np.zeros((nr_v, nz_v))
-    # radial faces
-    c = D * _face_coef(U[:-1], U[1:]) * ((rv[:-1] + h / 2)[:, None] * dz_cv[None, :]) / h
-    rows += [pid[:-1].ravel(), pid[1:].ravel()]; cols += [pid[1:].ravel(), pid[:-1].ravel()]; vals += [-c.ravel(), -c.ravel()]
-    diag[:-1] += c; diag[1:] += c
-    # axial faces
-    c = D * _face_coef(U[:, :-1], U[:, 1:]) * A_ax[:, None] / h
-    rows += [pid[:, :-1].ravel(), pid[:, 1:].ravel()]; cols += [pid[:, 1:].ravel(), pid[:, :-1].ravel()]; vals += [-c.ravel(), -c.ravel()]
-    diag[:, :-1] += c; diag[:, 1:] += c
+    cr = D * _face_coef(U[:-1], U[1:]) * ((rv[:-1] + h / 2)[:, None] * dz_cv[None, :]) / h    # radial faces
+    cz = D * _face_coef(U[:, :-1], U[:, 1:]) * A_ax[:, None] / h                             # axial faces
     # wall faces: conductance 1 / (d/D + 1/u_B) per unit area (Dirichlet: u_B -> infinity)
     gw = lambda d: 1.0 / (d / D + (0.0 if wall == "dirichlet" else 1.0 / uB))
     cw_r = gw(d_rw) * np.exp(-U[-1, :]) * Rv * dz_cv
     cw_z = gw(d_zw) * np.exp(-U[:, -1]) * A_ax
+    diag = np.zeros((nr_v, nz_v))
+    diag[:-1] += cr; diag[1:] += cr
+    diag[:, :-1] += cz; diag[:, 1:] += cz
     diag[-1, :] += cw_r; diag[:, -1] += cw_z
-    rows.append(pid.ravel()); cols.append(pid.ravel()); vals.append(diag.ravel())
-    A = sp.csc_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(pid.size,) * 2)
+    A = assemble([pid[:-1], pid[1:], pid[:, :-1], pid[:, 1:], pid],
+                 [pid[1:], pid[:-1], pid[:, 1:], pid[:, :-1], pid], [-cr, -cr, -cz, -cz, diag], pid.size)
     Bm = sp.diags((Vcv * np.exp(-U)).ravel()).tocsc()
     nu, vec = eigsh(A, k=1, M=Bm, sigma=0, which="LM")
     g = np.abs(vec[:, 0]).reshape(nr_v, nz_v)
+    side, ends = np.sum(cw_r * g[-1, :]), np.sum(cw_z * g[:, -1])
     n = np.exp(-U) * g
-    s = n.max()
-    n, g = n / s, g / s
-    flux = dict(side=4 * np.pi * np.sum(cw_r * g[-1, :]), ends=4 * np.pi * np.sum(cw_z * g[:, -1]))   # per unit n_max
-    return float(nu[0]), n, flux
+    return float(nu[0]), n / n.max(), ends / (ends + side)
 
 
 # ---------------------------------------------------------------- argon (Lieberman & Lichtenberg 2005, Table 3.3)
@@ -175,8 +188,13 @@ def E_T(Te): return E_c(Te) + 2 * Te + 5.2 * Te          # eV lost per ion: coll
 
 
 def Te_from_nu(nu, n_n):
-    f = lambda Te: np.log(n_n * K_iz(Te)) - np.log(nu)
-    return brentq(f, 0.3, 60.0)
+    """Te at which the ionisation frequency n_n K_iz(Te) equals nu."""
+    return brentq(lambda Te: np.log(n_n * K_iz(Te)) - np.log(nu), 0.3, 60.0)
+
+
+def ionisation_power(Te, n_n, n_v):
+    """Power lost to the ionisation [W]: E_T e per ion, ions made at n_n K_iz n over the vessel."""
+    return E_T(Te) * e * n_n * K_iz(Te) * 4 * np.pi * np.sum(n_v * Vcv)
 
 
 def collisions(P, Te, n, n_n):
@@ -190,64 +208,69 @@ def collisions(P, Te, n, n_n):
     return nu_en, 2.91e-12 * n * lnL * Te**-1.5
 
 
-# ---------------------------------------------------------------- RMF penetration (linear skin effect, n = 1 mode)
+# ---------------------------------------------------------------- RMF drive
 def penetration(sig_slip, Bw):
     """|A_z1|^2 on the vessel nodes. (1/r)(r A')' - A/r^2 + A_zz + i mu0 sigma (w - w_e) A = 0, A = Bw r in vacuum.
     Axis A = 0, dA/dz = 0 at z = 0 and z = Z_dom, Robin A + r A_r = 2 Bw r at r = R_dom (n = 1 vacuum matching)."""
-    S = np.zeros((Nr, Nz)); S[:nr_v, :nz_v] = sig_slip
-    iu = np.arange(1, Nr)                                     # unknowns: r > 0
-    uid = -np.ones((Nr, Nz), int); uid[1:] = np.arange((Nr - 1) * Nz).reshape(Nr - 1, Nz)
-    I2, J2 = [a.ravel() for a in np.meshgrid(iu, np.arange(Nz), indexing="ij")]
-    ri2 = r[I2]
-    rp, rm = ri2 + h / 2, ri2 - h / 2
-    rows, cols, vals = [], [], []
-    rhs = np.zeros(I2.size, complex)
-    me_ = uid[I2, J2]
-    diag = -(rp + rm) / (ri2 * h**2) - 1 / ri2**2 - 2 / h**2 + 1j * mu0 * S[I2, J2]
-    # r+1 neighbour (or Robin ghost at the last node)
-    last = I2 == Nr - 1
-    ok = ~last
-    rows.append(me_[ok]); cols.append(uid[I2[ok] + 1, J2[ok]]); vals.append(rp[ok] / (ri2[ok] * h**2))
-    # ghost A_N = A_{N-2} + 2h (2 Bw - A_{N-1} / r)
-    cg = rp[last] / (ri2[last] * h**2)
-    rows.append(me_[last]); cols.append(uid[I2[last] - 1, J2[last]]); vals.append(cg)
-    diag[last] += -cg * 2 * h / ri2[last]
+    uid = -np.ones((Nr, Nz), int); uid[1:] = np.arange((Nr - 1) * Nz).reshape(Nr - 1, Nz)   # unknowns: r > 0
+    I, J = [a.ravel() for a in np.meshgrid(np.arange(1, Nr), np.arange(Nz), indexing="ij")]
+    ri, me_ = r[I], uid[I, J]
+    rp, rm = ri + h / 2, ri - h / 2
+    diag = -(rp + rm) / (ri * h**2) - 1 / ri**2 - 2 / h**2 + 1j * mu0 * on_grid(sig_slip)[I, J]
+    rhs = np.zeros(I.size, complex)
+    # last node: ghost A_N = A_{N-2} + 2h (2 Bw - A_{N-1} / r) from the Robin condition
+    last, inner = I == Nr - 1, I > 1                          # inner: r-1 neighbour is not the axis (A = 0)
+    cg = rp[last] / (ri[last] * h**2)
+    diag[last] += -cg * 2 * h / ri[last]
     rhs[last] -= cg * 2 * h * 2 * Bw
-    # r-1 neighbour (axis: A = 0)
-    ok = I2 > 1
-    rows.append(me_[ok]); cols.append(uid[I2[ok] - 1, J2[ok]]); vals.append(rm[ok] / (ri2[ok] * h**2))
     # z neighbours with mirror ghosts at both ends
-    up = np.where(J2 == Nz - 1, Nz - 2, J2 + 1); dn = np.where(J2 == 0, 1, J2 - 1)
-    rows += [me_, me_]; cols += [uid[I2, up], uid[I2, dn]]; vals += [np.full(I2.size, 1 / h**2)] * 2
-    rows.append(me_); cols.append(me_); vals.append(diag)
-    A = sp.csc_matrix((np.concatenate(vals).astype(complex), (np.concatenate(rows), np.concatenate(cols))),
-                      shape=(I2.size,) * 2)
-    sol = spsolve(A, rhs)
-    Af = np.zeros((Nr, Nz), complex); Af[1:] = sol.reshape(Nr - 1, Nz)
-    return np.abs(Af[:nr_v, :nz_v]) ** 2, Af
+    up, dn = np.where(J == Nz - 1, Nz - 2, J + 1), np.where(J == 0, 1, J - 1)
+    A = assemble([me_[~last], me_[last], me_[inner], me_, me_, me_],
+                 [uid[I[~last] + 1, J[~last]], uid[I[last] - 1, J[last]], uid[I[inner] - 1, J[inner]],
+                  uid[I, up], uid[I, dn], me_],
+                 [rp[~last] / (ri[~last] * h**2), cg, rm[inner] / (ri[inner] * h**2),
+                  np.full(I.size, 1 / h**2), np.full(I.size, 1 / h**2), diag], I.size)
+    Af = np.zeros((Nr, Nz), complex); Af[1:] = spsolve(A, rhs).reshape(Nr - 1, Nz)
+    return np.abs(Af[:nr_v, :nz_v]) ** 2
+
+
+def rmf_drive(P, Te, n_v, we, Bw, n_n, w_rmf):
+    """Collision frequencies, conductivity sigma, |A_z|^2 and the RMF torque per unit slip a = 1/2 sigma |A_z|^2."""
+    nu_en, nu_ei = collisions(P, Te, n_v, n_n)
+    sig = n_v * e**2 / (me * (nu_en + nu_ei))
+    if P["rmf"] == "uniform":
+        A2 = (Bw * Rvn) ** 2
+    else:
+        A2 = penetration(sig * np.maximum(w_rmf - we, 0), Bw)
+    return nu_en, nu_ei, sig, A2, 0.5 * sig * A2
+
+
+def rmf_power(a, we, w_rmf):
+    """Absorbed RMF power [W]: torque times slip, times omega."""
+    return 4 * np.pi * np.sum(a * (w_rmf - we) * w_rmf * Vcv)
 
 
 # ---------------------------------------------------------------- omega_e
-def omega_of_psi(psi_v, a, b, V, w_rmf, nbins=40):
+def omega_of_psi(psi_v, a, b, w_rmf, nbins=40):
     """Torque balance on each flux surface: omega_e = w <a>/<a + b>, volume-weighted, in bins of equal volume."""
-    m = V > 0
-    o = np.argsort(psi_v[m]); ps, aa, bb, vv = psi_v[m][o], a[m][o], b[m][o], V[m][o]
-    cv = np.cumsum(vv) / vv.sum()
-    k = np.minimum((cv * nbins).astype(int), nbins - 1)
+    o = np.argsort(psi_v, axis=None)
+    ps, aa, bb, vv = (x.ravel()[o] for x in (psi_v, a, b, Vcv))
+    k = np.minimum((np.cumsum(vv) / vv.sum() * nbins).astype(int), nbins - 1)
     num, den = np.bincount(k, aa * vv, nbins), np.bincount(k, (aa + bb) * vv, nbins)
-    pc = np.bincount(k, ps * vv, nbins) / np.bincount(k, vv, nbins)
-    return pc, w_rmf * num / den
+    return np.bincount(k, ps * vv, nbins) / np.bincount(k, vv, nbins), w_rmf * num / den
 
 
-def r_vol(psi_v, p):
+def r_vol(psi, p):
     """Volume-equivalent radius of the flux surface psi = p inside the vessel: R_v sqrt(V(psi < p)/V_vessel).
     A flux label that works for every surface, also those that never cross the midplane inside the vessel."""
-    ps = np.sort(psi_v.ravel()); o = np.argsort(psi_v.ravel()); cv = np.cumsum(Vcv.ravel()[o]) / Vcv.sum()
-    return Rv * np.sqrt(np.interp(p, ps, cv))
+    psi_v = psi[:nr_v, :nz_v].ravel()
+    o = np.argsort(psi_v)
+    return Rv * np.sqrt(np.interp(p, psi_v[o], np.cumsum(Vcv.ravel()[o]) / Vcv.sum()))
 
 
 def potential(psi_v, pc, wc, T):
-    """U = (e/T) Int omega_e(psi) dpsi on the vessel nodes, omega_e(psi) piecewise linear through (pc, wc)."""
+    """U = (e/T) Int omega_e(psi) dpsi on the vessel nodes, omega_e(psi) piecewise linear through (pc, wc).
+    Returns U and omega_e on the nodes."""
     pf = np.linspace(psi_v.min(), psi_v.max(), 2000)
     wf = np.interp(pf, pc, wc)
     Uf = np.concatenate([[0], np.cumsum(0.5 * (wf[1:] + wf[:-1]) * np.diff(pf))]) / T   # e/T with T in eV: 1/T
@@ -255,138 +278,115 @@ def potential(psi_v, pc, wc, T):
 
 
 # ---------------------------------------------------------------- the solver
-def solve(opts, start=None, maxit=4000, tol=1e-8, verbose=False):
-    """Picard iteration. Each step: collisions -> RMF torque -> omega_e(psi) -> potential U -> particle eigenproblem
-    (shape of n, Te) -> power balance (B_w) -> amplitude (Phi_trap or P_in) -> GS. Relaxed like v2."""
+def n_O_for_flux(psi_vac, psi1, psi_O, guess):
+    """Peak density at which the trapped flux reaches psi_O (norm = 'phi'), psi = psi_vac + n_O psi1."""
+    f = lambda x: (psi_vac + x * psi1)[cell].min() - psi_O
+    hi = max(2 * guess, 1e15)
+    while f(hi) > 0:
+        hi *= 2
+        if hi > 1e23:
+            raise RuntimeError("no equilibrium with this trapped flux")
+    return brentq(f, 0, hi, xtol=1e-12 * hi)
+
+
+def solve(opts, start=None, maxit=4000, tol=1e-8):
+    """Picard iteration on psi, Te, B_w, omega_e and n, relaxed like v2. `start`: a previous solution (continuation)."""
     P = {**BASE, **opts}
     n_n = P["p_mTorr"] * 1e-3 * 133.322 / (kB * P["T_gas"])
     mu_i = P["K0_mob"] * N0 / n_n
     w_rmf = 2 * np.pi * P["f_rmf"]
-    psi_O = -P["Phi_trap"] / (2 * np.pi)
     pe = psi_ext * (P["I_coil"] * P["N_turns"]) / (BASE["I_coil"] * BASE["N_turns"])   # coil flux, linear in N I
-    rv2 = Rvn**2
     if start is None:
-        psi, Te, Bw, nO = pe.copy(), 2.5, P["B_w"], (P["n_O"] if P["norm"] == "nO" else 1e18)
+        psi, Te, Bw, nO = pe, 2.5, P["B_w"], (P["n_O"] if P["norm"] == "nO" else 1e18)
         we, s = np.full((nr_v, nz_v), 0.05 * w_rmf), np.ones((nr_v, nz_v))
     else:
-        psi, Te, Bw, nO = start["psi"].copy(), start["Te"], start["B_w"], start["n_O"]
-        we, s = start["we"].copy(), start["s"].copy()
-    hist = {k: [] for k in ("err", "Te", "B_w", "we_min", "we_max", "n_O", "Ip")}
-    pc = wc = None
+        psi, Te, Bw, nO, we, s = (start[k] for k in ("psi", "Te", "B_w", "n_O", "we", "s"))
+    hist, wc = defaultdict(list), None
     for it in range(maxit):
         T = Te + P["Ti_eV"]
-        psi_v = psi[:nr_v, :nz_v]
-        n_v = nO * s
-        nu_en, nu_ei = collisions(P, Te, n_v, n_n)
-        nu = nu_en + nu_ei
-        sig = n_v * e**2 / (me * nu)
-        if P["rmf"] == "uniform":
-            A2 = (Bw * Rvn) ** 2
-        else:
-            A2, _ = penetration(sig * np.maximum(w_rmf - we, 0), Bw)
-        a, b = 0.5 * sig * A2, me * n_v * nu * rv2
-        # power balance on the current state: B_w such that the absorbed RMF power pays for the ionisation losses
+        psi_v, n_v = psi[:nr_v, :nz_v], nO * s
+        # 1. collisions and RMF: drive per unit slip a, friction per unit omega_e b
+        nu_en, nu_ei, sig, A2, a = rmf_drive(P, Te, n_v, we, Bw, n_n, w_rmf)
+        b = me * n_v * (nu_en + nu_ei) * Rvn**2
+        # 2. power balance: B_w such that the absorbed RMF power pays for the ionisation losses (half step, a ~ B_w^2)
         dB = 0.0
         if P["power_balance"]:
-            P_loss = E_T(Te) * e * n_n * K_iz(Te) * 4 * np.pi * np.sum(n_v * Vcv)
-            P_rmf = 4 * np.pi * np.sum(a * (w_rmf - we) * w_rmf * Vcv)
-            fac = np.sqrt(P_loss / P_rmf)
+            fac = np.sqrt(ionisation_power(Te, n_n, n_v) / rmf_power(a, we, w_rmf))
             dB = abs(fac - 1)
             Bw *= fac**0.5
-            a = a * fac                                  # a ~ B_w^2: half step applied
+            a = a * fac
+        # 3. torque balance -> omega_e(psi), over the whole plasma or on each flux surface
         if P["omega"] == "const":
             wn = w_rmf * np.sum(a * Vcv) / np.sum((a + b) * Vcv)
-            pc_new, wc_new = np.array([psi_v.min(), psi_v.max() + 1e-12]), np.array([wn, wn])
+            pc, wc_new = np.array([psi_v.min(), psi_v.max() + 1e-12]), np.array([wn, wn])
         else:
-            pc_new, wc_new = omega_of_psi(psi_v, a, b, Vcv, w_rmf)
+            pc, wc_new = omega_of_psi(psi_v, a, b, w_rmf)
         wc = wc_new if wc is None else 0.5 * wc + 0.5 * wc_new
-        pc = pc_new
         U, we_new = potential(psi_v, pc, wc, T)
         dwe = np.abs(we_new - we).max() / np.abs(we_new).max()
         we = we_new
-        nu_req, s, flux = particle_eigen(U, mu_i * T, P["wall"], np.sqrt(Te * e / M_Ar))
-        Te_new = Te_from_nu(nu_req, n_n)
+        # 4. particle balance: shape of n, and Te from the ionisation frequency it needs
+        nu_iz, s, wall_split = particle_eigen(U, mu_i * T, P["wall"], np.sqrt(Te * e / M_Ar))
+        Te_new = Te_from_nu(nu_iz, n_n)
         dTe = abs(Te_new - Te) / Te
         Te = 0.5 * Te + 0.5 * Te_new
-        # amplitude and GS
-        Jshape = np.zeros((Nr, Nz)); Jshape[:nr_v, :nz_v] = -e * we * s * Rvn
+        # 5. amplitude n_O (fixed, from the trapped flux or from the power) and GS
+        Jshape = on_grid(-e * we * s * Rvn)                  # J_theta per unit n_O
         psi1 = gs_solve(Jshape[cell])
-        if P["norm"] == "phi":
-            f = lambda x: (pe + x * psi1)[cell].min() - psi_O
-            hi = max(2 * nO, 1e15)
-            while f(hi) > 0:
-                hi *= 2
-                if hi > 1e23:
-                    raise RuntimeError("no equilibrium with this trapped flux")
-            nO_new = brentq(f, 0, hi, xtol=1e-12 * hi)
-        elif P["norm"] == "nO":
-            nO_new = P["n_O"]
+        if P["norm"] == "nO":
+            nO = P["n_O"]
+        elif P["norm"] == "phi":
+            nO = n_O_for_flux(pe, psi1, -P["Phi_trap"] / (2 * np.pi), nO)
         else:
-            nO_new = P["P_in"] / (E_T(Te) * e * n_n * K_iz(Te) * 4 * np.pi * np.sum(s * Vcv))
-        nO = nO_new
+            nO = P["P_in"] / ionisation_power(Te, n_n, s)
         psi_new = pe + nO * psi1
         err = np.abs(psi_new - psi).max() / np.abs(psi_new).max()
         psi = 0.7 * psi + 0.3 * psi_new
-        Ip = 2 * np.sum(nO * Jshape[cell] * w_cell)
-        for k_, v_ in zip(hist, (err, Te, Bw, we.min() / w_rmf, we.max() / w_rmf, nO, Ip)):
-            hist[k_].append(v_)
-        if verbose and it % 100 == 0:
-            print(f"  it {it}: err {err:.1e} dTe {dTe:.1e} dB {dB:.1e} dwe {dwe:.1e} | Te {Te:.3f} eV, "
-                  f"B_w {1e4 * Bw:.3f} G, w_e/w {we.min() / w_rmf:.4f}-{we.max() / w_rmf:.4f}, n_O {nO:.3e}, Ip {Ip:.1f} A")
+        for key, val in (("err", err), ("Te", Te), ("B_w", Bw), ("we_max", we.max() / w_rmf), ("n_O", nO),
+                         ("Ip", 2 * np.sum(nO * Jshape[cell] * w_cell))):
+            hist[key].append(val)
         if it > 5 and max(err, dTe, dB, dwe) < tol:
             break
     st = dict(P=P, psi=psi, psi_vac=pe, Te=Te, B_w=Bw, n_O=nO, s=s, we=we, pc=pc, wc=wc, U=U, its=it + 1, hist=hist,
-              nu_req=nu_req, flux=flux, n_n=n_n, mu_i=mu_i, w_rmf=w_rmf, converged=it + 1 < maxit)
+              wall_split=wall_split, n_n=n_n, mu_i=mu_i, w_rmf=w_rmf, converged=it + 1 < maxit)
     return diagnostics(st)
 
 
+def equilibrium(psi, psi_vac, Jt):
+    """B_z, plasma current, separatrix radius, trapped flux, B_z at the centre and its change at the Hall sensor [G]."""
+    Bz, Bz_vac = bz(psi), bz(psi_vac)
+    if psi[cell].min() < 0:
+        mid = psi[:, 0]
+        iO = mid.argmin()
+        Rs, Phi = np.interp(0, mid[iO:], r[iO:]), 2 * np.pi * abs(psi[cell].min())
+    else:
+        Rs, Phi = np.nan, 0.0
+    return dict(Bz=Bz, Ip=2 * np.sum(Jt[cell] * w_cell), Rs=Rs, Phi=Phi, Bz0=1e4 * Bz[0, 0],
+                dBz_sensor=1e4 * np.interp(z_sensor, z, Bz[0] - Bz_vac[0]))
+
+
 def diagnostics(st):
-    P, psi, w_rmf, n_n = st["P"], st["psi"], st["w_rmf"], st["n_n"]
+    """Fields, powers, particle flux and force balance of the final state."""
+    P, w_rmf, n_n, we = st["P"], st["w_rmf"], st["n_n"], st["we"]
     Te, T = st["Te"], st["Te"] + P["Ti_eV"]
     n_v = st["n_O"] * st["s"]
-    n = np.zeros((Nr, Nz)); n[:nr_v, :nz_v] = n_v
-    we = np.zeros((Nr, Nz)); we[:nr_v, :nz_v] = st["we"]
-    Jt = -e * n * we * R
-    Bz = np.gradient(psi, h, axis=0) / np.where(R > 0, R, 1); Bz[0] = 2 * psi[1] / h**2
-    nu_en, nu_ei = collisions(P, Te, n_v, n_n)
-    sig = n_v * e**2 / (me * (nu_en + nu_ei))
-    if P["rmf"] == "uniform":
-        A2 = (st["B_w"] * Rvn) ** 2
-    else:
-        A2, _ = penetration(sig * np.maximum(w_rmf - st["we"], 0), st["B_w"])
-    a = 0.5 * sig * A2
+    nu_en, nu_ei, sig, A2, a = rmf_drive(P, Te, n_v, we, st["B_w"], n_n, w_rmf)
     nu_iz = n_n * K_iz(Te)
-    N = 4 * np.pi * np.sum(n_v * Vcv)
-    P_loss = E_T(Te) * e * nu_iz * N
-    P_rmf = 4 * np.pi * np.sum(a * (w_rmf - st["we"]) * w_rmf * Vcv)
-    P_fric = 4 * np.pi * np.sum(me * n_v * (nu_en + nu_ei) * (st["we"] * Rvn) ** 2 * Vcv)
     # drag fraction: |J x B - grad p| / |grad p| with J x B = -e n w_e grad psi, p = n T
     gpr, gpz = np.gradient(n_v * T * e, h)
-    psr, psz = np.gradient(psi[:nr_v, :nz_v], h)
-    jbr, jbz = -e * n_v * st["we"] * psr, -e * n_v * st["we"] * psz
-    gp = np.hypot(gpr, gpz)
-    drag = np.hypot(jbr - gpr, jbz - gpz)
-    mid = psi[:, 0]
-    if psi[cell].min() < 0:
-        iO = mid.argmin()
-        Rs = np.interp(0, mid[iO:], r[iO:])
-        Phi = 2 * np.pi * abs(psi[cell].min())
-        RO = r[iO]
-    else:
-        Rs, Phi, RO = np.nan, 0.0, np.nan
-    Bz_ax = 2 * psi[1] / h**2
-    Bz_ax_vac = 2 * st["psi_vac"][1] / h**2
+    psr, psz = np.gradient(st["psi"][:nr_v, :nz_v], h)
+    jbr, jbz = -e * n_v * we * psr, -e * n_v * we * psz
+    gp, drag = np.hypot(gpr, gpz), np.hypot(jbr - gpr, jbz - gpz)
+    # particle flux Gamma = -D (grad n + n grad U)
     D = st["mu_i"] * T
     gnr, gnz = np.gradient(n_v, h)
     gUr, gUz = np.gradient(st["U"], h)
-    st["Gamma"] = (-D * (gnr + n_v * gUr), -D * (gnz + n_v * gUz))
-    st["force_mid"] = dict(JxB=jbr[:, 0], gradp=gpr[:, 0])
-    st.update(n=n, Jt=Jt, Bz=Bz, A2=A2, a=a, sig=sig, nu_en=nu_en, nu_ei=nu_ei, nu_iz=nu_iz, N=N,
-              Ip=2 * np.sum(Jt[cell] * w_cell), Rs=Rs, RO=RO, Phi=Phi, P_loss=P_loss, P_rmf=P_rmf, P_fric=P_fric,
-              tau_p=1 / nu_iz, drag_map=drag / np.maximum(gp, 1e-30 * gp.max()),
-              drag_frac=np.sum(drag * Vcv) / np.sum(gp * Vcv), E_T=E_T(Te), D=st["mu_i"] * T,
-              dBz_sensor=1e4 * np.interp(z_sensor, z, Bz_ax - Bz_ax_vac), Bz0=1e4 * Bz[0, 0],
-              gamma_en=e * st["B_w"] / (me * nu_en), wall_split=st["flux"]["ends"] / (st["flux"]["ends"] + st["flux"]["side"]))
+    Jt = on_grid(-e * n_v * we * Rvn)
+    st.update(equilibrium(st["psi"], st["psi_vac"], Jt))
+    st.update(n=on_grid(n_v), Jt=Jt, A2=A2, a=a, sig=sig, nu_en=nu_en, nu_ei=nu_ei, nu_iz=nu_iz, tau_p=1 / nu_iz,
+              P_loss=ionisation_power(Te, n_n, n_v), P_rmf=rmf_power(a, we, w_rmf), E_T=E_T(Te), D=D,
+              Gamma=(-D * (gnr + n_v * gUr), -D * (gnz + n_v * gUz)), force_mid=dict(JxB=jbr[:, 0], gradp=gpr[:, 0]),
+              drag_map=drag / np.maximum(gp, 1e-30 * gp.max()), drag_frac=np.sum(drag * Vcv) / np.sum(gp * Vcv))
     return st
 
 
@@ -399,27 +399,34 @@ def summary(st, name):
             + ("" if st["converged"] else " (NOT CONVERGED)"))
 
 
+def continuation(cases, labels, maxit=4000):
+    """Solve a sequence of option dicts, each from the previous solution; a failed case gives None and a cold start."""
+    out, prev = [], None
+    for o, label in zip(cases, labels):
+        try:
+            prev = solve(o, start=prev, maxit=maxit)
+            print(summary(prev, label), flush=True)
+        except Exception as ex:
+            print(label, "failed:", ex, flush=True)
+            prev = None
+        out.append(prev)
+    return out
+
+
 # ---------------------------------------------------------------- v2, for comparison
 def load_v2():
     """Run v2 as it is in the repository (in a scratch folder, so its PNG does not land in the repo)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    show = plt.show
-    plt.show = lambda *a, **k: None
-    cwd = os.getcwd()
-    with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
-        os.chdir(d)
-        try:
+    show, plt.show = plt.show, lambda *a, **k: None          # v2 ends with plt.show()
+    try:
+        with tempfile.TemporaryDirectory() as d, contextlib.chdir(d), contextlib.redirect_stdout(io.StringIO()):
             g = runpy.run_path(str(REPO / "v2_gs_free_boundary_omega_const.py"), run_name="__main__")
-        finally:
-            os.chdir(cwd)
-            plt.show = show
-            plt.close("all")
+    finally:
+        plt.show = show
+        plt.close("all")
     s = g["start_uniform"]
-    n, Jt, Bz = g["fields"](s)
-    ps = s["psi"]; mid = ps[:, 0]; iO = mid.argmin()
-    Bz_ax = 2 * ps[1] / h**2
-    return dict(psi=ps, n=n, Jt=Jt, Bz=Bz, we=s["we"], Ip=2 * np.sum(Jt[cell] * w_cell), Rs=np.interp(0, mid[iO:], r[iO:]),
-                Phi=2 * np.pi * abs(ps.min()), n_O=n.max(), Te=g["T_eV"], B_w=g["B_w"], Bz0=1e4 * Bz[0, 0],
-                dBz_sensor=1e4 * np.interp(z_sensor, z, Bz_ax - 2 * psi_ext[1] / h**2), w_rmf=g["w_rmf"])
+    n, Jt, _ = g["fields"](s)
+    return dict(psi=s["psi"], n=n, Jt=Jt, we=s["we"], n_O=n.max(), Te=g["T_eV"], B_w=g["B_w"], w_rmf=g["w_rmf"],
+                **equilibrium(s["psi"], psi_ext, Jt))
