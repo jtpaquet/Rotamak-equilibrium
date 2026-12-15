@@ -215,7 +215,7 @@ def table(ax, rows, cols, lw=0.52):
 
 
 # ---------------------------------------------------------------- page 1: equilibrium, cuts, convergence
-def page1(pdf, st, v2, title, prev=None, prev_label="previous idea", label="this idea"):
+def page1(pdf, st, v2, title, prev=None, prev_label="previous idea", label="this idea", hist_label="Picard iteration"):
     fig, gs = new_page(3, 4, height_ratios=[2.6, 1, 1], width_ratios=[1, 1, 1, 0.95])
     axes = flux_maps(fig, gs, [
         ("Vacuum (coils only)", st["psi_vac"], None),
@@ -257,14 +257,14 @@ def page1(pdf, st, v2, title, prev=None, prev_label="previous idea", label="this
     it = np.arange(1, len(hs["err"]) + 1)
     ax = fig.add_subplot(gs[0, 3])
     ax.semilogy(it, hs["err"], color="k", label=r"max|$\Delta\psi$|/max|$\psi$|")
-    ax.set(xlabel="Picard iteration", title="Convergence")
+    ax.set(xlabel=hist_label, title="Convergence")
     ax.grid(alpha=0.3, which="both")
     ax = fig.add_subplot(gs[1:, 3])
     for key, lab, col in (("Te", "T$_e$", "#7c3aed"), ("B_w", r"B$_\omega$", "#0891b2"), ("we_max", r"max $\omega_e/\omega$", "#16a34a"),
                           ("n_O", r"n$_{max}$", "#ca8a04"), ("Ip", "|I$_p$|", "#dc2626")):
         v = np.abs(np.array(hs[key]))
         ax.plot(it, v / v[-1], label=lab, color=col)
-    ax.set(xlabel="Picard iteration", ylabel="value / final value", title="Iteration history", ylim=(0, 3))
+    ax.set(xlabel=hist_label, ylabel="value / final value", title="Iteration history", ylim=(0, 3))
     ax.legend(frameon=False, fontsize=7.5); ax.grid(alpha=0.3)
     save_page(pdf, fig, title)
 
