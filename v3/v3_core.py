@@ -65,6 +65,7 @@ IDEAS[4] = {**IDEAS[3], "rmf": "penetration"}
 IDEAS[5] = {**IDEAS[4], "norm": "power"}
 IDEAS["6A"] = {**IDEAS[5], "energy": "psi"}      # candidate for idea 6: electron energy balance, Te(psi)
 IDEAS["6C"] = {**IDEAS[5], "rmf": "closed", "relax_we": 0.3}   # candidate for idea 6: n = 1 RMF current closed in the vessel
+IDEAS[6] = {**IDEAS["6C"], "energy": "psi"}       # idea 6: both (idea 6B, metastable stepwise ionisation: not kept)
 
 # ---------------------------------------------------------------- geometry, grid, coils (as v2)
 Rv, Zv = 0.1575, 0.2377
@@ -253,18 +254,21 @@ def penetration_matrix(sig_slip, Bw):
 
 
 def rmf_drive(P, Te, n_v, we, Bw, n_n, w_rmf, psi=None):
-    """Collision frequencies, conductivity sigma, |A_z|^2 and the RMF torque per unit slip a = 1/2 sigma |A_z|^2.
+    """Collision frequencies, conductivity sigma, |A_z|^2, the RMF torque per unit slip a = 1/2 sigma |A_z|^2 and the
+    local heating of the electrons [W/m^3] (Joule in the electron frame + friction work, = a w_s w for the open current).
     psi (static field) is used by rmf = 'closed' only."""
     nu_en, nu_ei = collisions(P, Te, n_v, n_n)
     sig = n_v * e**2 / (me * (nu_en + nu_ei))
     if P["rmf"] == "closed":          # idea 6C: the n = 1 current closes inside the vessel (section 'idea 6C' below)
         cl = rmf_closed(psi, sig, nu_en + nu_ei, np.maximum(w_rmf - we, 0), Bw, P)
-        return nu_en, nu_ei, sig, cl["A2"], cl["a"]
+        # the closing currents move the dissipation away from where the torque acts: heating = local Joule + friction work
+        return nu_en, nu_ei, sig, cl["A2"], cl["a"], cl["p_par"] + cl["p_perp"] + np.maximum(cl["torque"], 0) * we
     if P["rmf"] == "uniform":
         A2 = (Bw * Rvn) ** 2
     else:
         A2 = penetration(sig * np.maximum(w_rmf - we, 0), Bw)
-    return nu_en, nu_ei, sig, A2, 0.5 * sig * A2
+    a = 0.5 * sig * A2
+    return nu_en, nu_ei, sig, A2, a, a * np.maximum(w_rmf - we, 0) * w_rmf
 
 
 def rmf_power(a, we, w_rmf):
@@ -473,12 +477,12 @@ def energy_profile(eg, y0, Tq0, heat, mloss, wloss, Kmat, q, target):
     return solve_T(y), y
 
 
-def energy_step(P, psi, eg, Tq, U, nu, a, we, w_rmf, n_n, mu_i, y0):
+def energy_step(P, psi, eg, Tq, U, nu, heat_density, n_n, mu_i, y0):
     """One Picard step of idea 6A: particle eigenproblem with Te(psi), then the energy balance for the new Te(psi) and y."""
     Tx = te_nodes(eg, Tq)
     nu_w = n_n * K_iz(Tx)
     lam, s, g, flux = particle_eigen_T(U, mu_i * (Tx + P["Ti_eV"]), nu_w, np.sqrt(Tx * e / M_Ar), P["wall"])
-    p_abs = a * (w_rmf - we) * w_rmf * Vcv
+    p_abs = heat_density * Vcv
     heat = _hat_sum(eg, p_abs) / p_abs.sum()                      # shape of the heating, sum 1
     chi, g2, xe, chi_par = chi_perp(psi, Tx, nu)
     Kmat = _hat_mat(eg, 4 * np.pi * e * s * chi * g2 * Vcv, grad=True)
@@ -557,7 +561,7 @@ def solve(opts, start=None, maxit=4000, tol=1e-8):
             eg = te_grid(psi_v, s)
             Tl = te_nodes(eg, Tq)
         # 1. collisions and RMF: drive per unit slip a, friction per unit omega_e b
-        nu_en, nu_ei, sig, A2, a = rmf_drive(P, Tl, n_v, we, Bw, n_n, w_rmf, psi)
+        nu_en, nu_ei, sig, A2, a, heat = rmf_drive(P, Tl, n_v, we, Bw, n_n, w_rmf, psi)
         b = me * n_v * (nu_en + nu_ei) * Rvn**2
         # 2. power balance: B_w such that the absorbed RMF power pays for the ionisation losses (half step, a ~ B_w^2)
         dB = 0.0
@@ -587,7 +591,7 @@ def solve(opts, start=None, maxit=4000, tol=1e-8):
         if E6:                                           # >>> idea 6A: particle balance with Te(psi), energy balance
             if y6 is None:
                 y6 = ionisation_power(Te, n_n, s)
-            s, flux, e6 = energy_step(P, psi, eg, Tq, U, nu_en + nu_ei, a, we, w_rmf, n_n, mu_i, y6)
+            s, flux, e6 = energy_step(P, psi, eg, Tq, U, nu_en + nu_ei, heat, n_n, mu_i, y6)
             y6, wall_split = e6["y"], flux["ends"] / (flux["ends"] + flux["side"])
             dTe = np.max(np.abs(e6["Tq"] - Tq) / Tq)
             Tq = 0.5 * Tq + 0.5 * e6["Tq"]
@@ -644,7 +648,7 @@ def diagnostics(st):
     n_v = st["n_O"] * st["s"]
     if "Te_x" in st:                                     # idea 6A: Te(psi) on the vessel nodes
         T = st["Te_x"] + P["Ti_eV"]
-    nu_en, nu_ei, sig, A2, a = rmf_drive(P, st.get("Te_x", Te), n_v, we, st["B_w"], n_n, w_rmf, st["psi"])
+    nu_en, nu_ei, sig, A2, a, _ = rmf_drive(P, st.get("Te_x", Te), n_v, we, st["B_w"], n_n, w_rmf, st["psi"])
     nu_iz = n_n * K_iz(Te)
     # drag fraction: |J x B - grad p| / |grad p| with J x B = -e n w_e grad psi, p = n T
     gpr, gpz = np.gradient(n_v * T * e, h)

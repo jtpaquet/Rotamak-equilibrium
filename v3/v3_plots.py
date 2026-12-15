@@ -188,7 +188,9 @@ def fmt_value(s, key, scale, fmt):
     if key == "we":
         w = np.asarray(s["we"]) / s["w_rmf"]
         return f"{w.min():.2g}-{w.max():.2g}" if np.ptp(w) > 1e-3 * w.max() else f"{w.max():.3g}"
-    v = scale * s[key]
+    v = scale * np.asarray(s[key])
+    if v.size > 1:                                   # a field (D with Te(psi), idea 6): its range
+        return f"{format(np.nanmin(v), fmt)}-{format(np.nanmax(v), fmt)}"
     return "none" if np.isnan(v) else format(v, fmt)
 
 
