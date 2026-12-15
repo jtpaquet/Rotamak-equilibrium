@@ -1,7 +1,8 @@
 """One page per v3 idea: vacuum, final state and v2 side by side, midplane cuts, rotation profile, key numbers, and what
 the idea changed. Each idea builds on the previous one (v3_core.IDEAS).
 
-Run:  python v3/v3_summary.py   ->  v3/v3_summary.pdf   (about 1 minute)
+Run:  python v3/v3_summary.py   ->  v3/v3_summary.pdf   (about 2 minutes; the pages of ideas 8 and 9 are drawn from the
+      results their scripts save, v3_idea8_scan.json and v3_idea9_traces.json)
 """
 import textwrap
 import numpy as np
@@ -15,7 +16,8 @@ NAMES = {1: "Particle sink at the wall, source from RMF ionisation",
          2: "Better source and sink: argon cross-sections, Bohm wall, RMF pays for the ionisation",
          3: "omega_e(psi) from the torque balance on each flux surface",
          4: "omega_e(psi) from the RMF that actually penetrates (skin effect)",
-         5: "Closed model: density set by the absorbed power (600 W)"}
+         5: "Closed model: density set by the absorbed power (600 W)",
+         6: "RMF current closed inside the vessel (6C) and Te(psi) from the energy balance (6A)"}
 NOTES_EXTRA = {}     # later ideas register (new, result) lines here
 
 
@@ -53,9 +55,19 @@ def notes(k, s, p):
                "Inputs are only coil current, pressure, RMF frequency and absorbed power."]
         res = [f"n_max = {s['n_O']:.2g} m^-3.",
                f"B_w needed {1e4 * s['B_w']:.2f} G, against {B_ANT:.2f} G (antenna) and {B_BDOT:.2f} G (b-dot): "
-               "an independent check that passes.",
-               "The plasma current is far too small for an FRC. The measured 41 G change at the sensor is about 100x "
-               "what the model gives."]
+               "an independent check that passes (but see idea 6).",
+               "The plasma current is far too small for an FRC. The 41 G change of hs_y is mostly pickup (the "
+               "reversed-bias shot shows the same); the flux loop bounds |Ip| below 50-120 A, consistent."]
+    elif k == 6:
+        new = ["6C: the n = 1 RMF current closes inside the vessel (div J = 0, J.n = 0 at the walls, magnetised-electron "
+               "conductivity along the bias field), solved together with A_z.",
+               "6A: Te(psi) from the electron energy balance on each flux surface, heated by the local dissipation.",
+               "Metastable stepwise ionisation (6B) was tried and dropped (4-19 %)."]
+        res = [f"B_w needed {1e4 * p['B_w']:.2f} -> {1e4 * s['B_w']:.2f} G: the closed current carries less J_z near "
+               f"the ends. The check against {B_ANT:.2f} G (antenna) / {B_BDOT:.2f} G (b-dot) now misses by "
+               f"{100 * (1e4 * s['B_w'] / B_BDOT - 1):.0f} %.",
+               f"Te(psi) {s['Tq'].min():.2f}-{s['Tq'].max():.2f} eV. Ip unchanged ({p['Ip']:.0f} -> {s['Ip']:.0f} A): "
+               "set by the power and the friction, not by how the RMF current closes."]
     else:
         new, res = NOTES_EXTRA.get(k, (["(see the idea's own PDF)"], []))
     return new, res + common
@@ -100,6 +112,12 @@ def main(ideas=None):
         if ideas is None:                      # idea 7 is time-dependent: its own page (two short runs, about 30 s)
             import v3_idea7_rmf_formation as i7
             i7.summary_page(pdf, i7.run_cases(periods=3, fpp=4))
+            import v3_idea8_self_consistent as i8   # idea 8: from the scan saved by its script (the scan takes ~20 min)
+            if i8.SCAN.exists():
+                i8.summary_page(pdf, *i8.load_scan())
+            import v3_idea9_formation as i9         # idea 9: from the time traces saved by its script
+            if i9.TRACES.exists():
+                i9.summary_page(pdf)
     print("saved", out)
 
 
