@@ -45,7 +45,7 @@ for p in pressures:
     s_ = None
     for P in powers:
         try:
-            s_ = c.solve({**c.IDEAS[5], "p_mTorr": p, "P_in": P}, start=s_)
+            s_ = c.solve({**c.IDEAS[5], "p_mTorr": p, "P_in": P}, start=s_, maxit=800)
             scan[p, P] = row(s_)
         except Exception as ex:
             print("failed", p, P, ex); s_ = None
@@ -64,7 +64,7 @@ for lab, o in points.items():
     s_ = None
     for B0 in B0s:
         try:
-            s_ = c.solve({**c.IDEAS[5], **o, "I_coil": B0 / G_PER_A}, start=s_)
+            s_ = c.solve({**c.IDEAS[5], **o, "I_coil": B0 / G_PER_A}, start=s_, maxit=800)
             bscan[lab, B0] = row(s_)
             if B0 in (25, 17.9, 10, 6):
                 profiles[lab, B0] = (s_["Bz"][:, 0].copy(), s_["Jt"][:, 0].copy(), s_["psi"].copy())
@@ -76,7 +76,11 @@ bget = lambda lab, k: np.array([bscan[lab, B][k] if (lab, B) in bscan else np.na
 g0, l0 = milroy(st)
 lo = "60 kW, 5 mTorr"
 rev = [B for B in B0s if (lo, B) in bscan and bscan[lo, B]["Bz0"] < 0]
-p5 = get(5, "Bz0"); P_rev5 = powers[np.argmax(p5 < 0)] if np.any(p5 < 0) else np.nan
+p5 = get(5, "Bz0")
+rev5 = (f"the field reverses above about {powers[np.argmax(p5 < 0)] / 1e3:.0f} kW" if np.any(p5 < 0) else
+        f"the field still does not reverse at {powers[-1] / 1e3:.0f} kW (Bz(0,0) = {p5[-1]:.1f} G)")
+revB = (f"the field reverses for B0 <= {max(rev):.0f} G: a lower bias makes reversal easier" if rev else
+        f"Bz(0,0)/B0 falls from {bget(lo, 'Bz0')[0] / B0s[0]:.2f} at {B0s[0]:.0f} G to {bget(lo, 'Bz0')[-1] / B0s[-1]:.2f} at {B0s[-1]:.0f} G")
 text = f"""Idea 5: the closed model (ideas 1-4 with the density set by the absorbed RMF power)
 
 Model
@@ -98,9 +102,9 @@ Results at Q-REX conditions (600 W, 50 mTorr)
 
 Scans
   - Power x pressure (page 4): at 50 mTorr even 100 kW gives Bz(0,0) = {get(50, 'Bz0')[-1]:.1f} G. Lower pressure helps (weaker friction, larger
-    gamma): at 5 mTorr the field reverses only above about {P_rev5 / 1e3:.0f} kW. The sensor change never reaches 41 G in this model.
+    gamma): at 5 mTorr {rev5}. The sensor change never reaches 41 G in this model.
   - Bias (page 5): at 600 W, 50 mTorr, Ip changes little with B0 (the current is set by the power and the friction, not by B0).
-    At 60 kW, 5 mTorr the field reverses for B0 <= {max(rev) if rev else float('nan'):.0f} G: a lower bias makes the FRC easier, as in Jones's Fig. 5.
+    At 60 kW, 5 mTorr {revB}.
 
 Limits: Te uniform; linear RMF (Q-REX is far below the nonlinear threshold); ions at the gas temperature with neutral drag only;
 no time-averaged RMF pressure; steady state over the 43% duty cycle; Lieberman rates for argon; 2D axisymmetric average of the n = 1 RMF.
