@@ -65,6 +65,7 @@ h = 0.005
 R_dom, Z_dom = 2 * Rv, round(2 * Zv / h) * h
 Nr, Nz = round(R_dom / h) + 1, round(Z_dom / h) + 1
 r, z = np.linspace(0, R_dom, Nr), np.linspace(0, Z_dom, Nz)
+assert abs(r[1] - h) < 1e-12 and abs(z[1] - h) < 1e-12, "R_dom and Z_dom must be multiples of h"
 R, Z = np.meshgrid(r, z, indexing="ij")
 idx = np.arange(Nr * Nz).reshape(Nr, Nz)
 z_sensor = 0.098                   # Hall sensor, on the axis [m]
@@ -230,7 +231,10 @@ def penetration(sig_slip, Bw):
                   uid[I, up], uid[I, dn], me_],
                  [rp[~last] / (ri[~last] * h**2), cg, rm[inner] / (ri[inner] * h**2),
                   np.full(I.size, 1 / h**2), np.full(I.size, 1 / h**2), diag], I.size)
-    Af = np.zeros((Nr, Nz), complex); Af[1:] = spsolve(A, rhs).reshape(Nr - 1, Nz)
+    # complex system as a real 2x2 block system: splu on it is about 10x faster than spsolve on the complex matrix
+    Big = sp.bmat([[A.real, -A.imag], [A.imag, A.real]]).tocsc()
+    y = splu(Big).solve(np.concatenate([rhs.real, rhs.imag]))
+    Af = np.zeros((Nr, Nz), complex); Af[1:] = (y[:rhs.size] + 1j * y[rhs.size:]).reshape(Nr - 1, Nz)
     return np.abs(Af[:nr_v, :nz_v]) ** 2
 
 
@@ -255,9 +259,12 @@ def omega_of_psi(psi_v, a, b, w_rmf, nbins=40):
     """Torque balance on each flux surface: omega_e = w <a>/<a + b>, volume-weighted, in bins of equal volume."""
     o = np.argsort(psi_v, axis=None)
     ps, aa, bb, vv = (x.ravel()[o] for x in (psi_v, a, b, Vcv))
-    k = np.minimum((np.cumsum(vv) / vv.sum() * nbins).astype(int), nbins - 1)
-    num, den = np.bincount(k, aa * vv, nbins), np.bincount(k, (aa + bb) * vv, nbins)
-    return np.bincount(k, ps * vv, nbins) / np.bincount(k, vv, nbins), w_rmf * num / den
+    # tent weights: each node is shared between its two nearest bins, so the bin averages change continuously when psi moves
+    # (with one bin per node the Picard iteration can lock into a cycle; found by the numerical validation)
+    x = np.clip((np.cumsum(vv) - vv / 2) / vv.sum() * nbins - 0.5, 0, nbins - 1)
+    k = np.minimum(np.floor(x).astype(int), nbins - 2); f = x - k
+    tent = lambda q: np.bincount(k, q * (1 - f), nbins) + np.bincount(k + 1, q * f, nbins)
+    return tent(ps * vv) / tent(vv), w_rmf * tent(aa * vv) / tent((aa + bb) * vv)
 
 
 def r_vol(psi, p):

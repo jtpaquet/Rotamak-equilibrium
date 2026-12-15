@@ -1,7 +1,7 @@
 """One page per v3 idea: vacuum, final state and v2 side by side, midplane cuts, rotation profile, key numbers, and what
 the idea changed. Each idea builds on the previous one (v3_core.IDEAS).
 
-Run:  python v3/v3_summary.py   ->  v3/v3_summary.pdf   (about 30 s)
+Run:  python v3/v3_summary.py   ->  v3/v3_summary.pdf   (about 1 minute)
 """
 import textwrap
 import numpy as np
@@ -97,6 +97,9 @@ def main(ideas=None):
             print(c.summary(s, f"idea {k}"), flush=True)
             page(pdf, k, s, prev, v2)
             prev = s
+        if ideas is None:                      # idea 7 is time-dependent: its own page (two short runs, about 30 s)
+            import v3_idea7_rmf_formation as i7
+            i7.summary_page(pdf, i7.run_cases(periods=3, fpp=4))
     print("saved", out)
 
 
