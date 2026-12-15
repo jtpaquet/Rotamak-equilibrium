@@ -7,17 +7,18 @@ from scipy.special import ellipk, ellipe
 from scipy.optimize import brentq
 
 mu0, e = 4e-7 * np.pi, 1.602e-19
-I_coil = 8.31                     # bias coil current [A]: shots 4930/4931 (5 batteries, no shunt) -> 16.9 G at the centre; negative for shot 4930
+I_coil = 8.48                     # bias coil current [A], shunt scale: shots 4930/4931 (5 batteries, no shunt) -> 17.9 G at the centre; negative for shot 4930
 T_eV = 5.0                        # Te + Ti [eV]        (placeholder)
 lam = 2 * np.pi * 249.3e3 / T_eV  # e*omega_e/T [1/Wb], synchronous electrons
 n_ratio = 3.0                     # n(O-point)/n(separatrix), sets plasma strength
 
 # Vessel main body: 315.0 mm diameter x 475.4 mm tall (plasma allowed inside).
 Rv, Zv = 0.1575, 0.2377
-# Bias coils (measurements/bias_coils): two uniform-J rectangles, r = 15.60-17.35 cm, z = +-(24.22-26.20) cm, each
-# carrying N_turns * I_coil in the same sense. N_turns = 163 effective turns comes from the fit to the DC scan
-# (shots 4949-5178), with I read on the 0.25 ohm shunt, so the shunt calibration cancels (field within ~2%).
-R_in_c, R_out_c, z_lo_c, z_hi_c, N_turns = 0.1560, 0.1735, 0.2422, 0.2620, 163
+# Bias coils (measurements/bias_coils, jtpaquet/Hall-probe-paper Sec. 5): two uniform-J rectangles, r = 15.60-17.35 cm,
+# z = +-(24.22-26.20) cm, each carrying N_turns * I_coil in the same sense. N_turns = 169 effective turns comes from the
+# fit to the three-axis DC scan, with I read on the 0.25 ohm shunt (the winding has 150 turns; the shunt reads low).
+# Only N_turns * I_coil enters the field, and I_coil is on the same shunt scale, so the shunt calibration cancels.
+R_in_c, R_out_c, z_lo_c, z_hi_c, N_turns = 0.1560, 0.1735, 0.2422, 0.2620, 169
 
 # Computational domain = 2x vessel, 0.5 cm cells.
 h = 0.005

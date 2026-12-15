@@ -1,15 +1,18 @@
-"""Q-REX bias coils: refit the uniform-J model to the DC scan, then infer the Hall sensor position in shots 4930/4931.
+"""Q-REX bias coils: refit the uniform-J model to the DC scan, then give the bias field and the Hall sensor position
+in shots 4930/4931. Follows jtpaquet/Hall-probe-paper (data/bias_field_scan/fit_bias_field.py, Sec. 5 of the paper).
 
 Run from anywhere:  python measurements/bias_coils/bias_field_analysis.py
-Inputs: Battery_summary.csv (DC scan, shots 4949-5178) and ../shots/493[01]_*.csv (hs_y before the RMF turns on).
+Inputs: bias_field_points.csv (DC scan, 230 shots, field from the three Hall channels through the full calibration
+matrix, copied from Hall-probe-paper) and ../shots/493[01]_*.csv (hs_y, the y channel alone).
 
 1. Fit. Each coil is a rectangle Rin <= r <= Rout, |z| between the measured inner and outer faces, carrying N*I with
-   uniform J. Rout (circumference) and the faces (ruler) are fixed. Free: radial width t, effective turns N and the
-   coil-pair midplane z_mid on the probe scale. The on-axis field of a thick coil is exact in closed form.
-2. Shot current. The DC scan had a 0.25 ohm shunt in series. The shots had the same circuit (5 batteries, coil,
-   2 ohm series resistor, 0.2 ohm protection resistor) without the shunt, so I_shot = I_scan * R / (R - 0.25).
-3. Sensor position. |hs_y| before the RMF turns on is the vacuum field at the sensor. Dividing by I_shot gives B/I,
-   which fixes the sensor's distance from the midplane on the measured B/I(z) curve (sensor on the axis).
+   uniform J. Rout (circumference) and the faces (ruler) are fixed. Free: radial width w, effective turns N and the
+   offset z0 of the coil-pair midplane from the nominal midplane (probe z = 60 cm). Closed-form on-axis field.
+2. Shot field. The scan had a 0.25 ohm shunt in series. The shots had the same circuit (5 batteries, coils, 2 ohm
+   series resistor, 0.2 ohm protection resistor) without it, so the 5-battery field is raised by R / (R - 0.25).
+   I_eq is the current on the shunt scale that gives this field with the fitted N (only N*I enters the field).
+3. Sensor position. |B| of the three channels before the RMF turns on is the vacuum field at the sensor (from the
+   paper; the CSVs here only hold hs_y). It fixes the sensor's distance from the midplane on the B/I(z) curve.
 """
 from pathlib import Path
 import numpy as np
@@ -18,94 +21,75 @@ from scipy.optimize import least_squares, brentq
 here = Path(__file__).resolve().parent
 mu0 = 4e-7 * np.pi
 
-# ---- Fixed geometry (ruler and circumference, see Q-REX_bias_coils_uniform_J.pdf, section 2) [m]
-z_in, z_out = 0.4843 / 2, 0.5240 / 2       # inner and outer faces of each coil, from the coil-pair midplane
-R_out = 1.090 / (2 * np.pi)                # bottom-coil circumference 109.0 cm
+# ---- Fixed geometry [cm], ruler and circumference
+z_in, z_out = 24.2175, 26.20               # inner and outer faces of each coil, from the coil-pair midplane
+R_out = 109.0 / (2 * np.pi)                # bottom-coil circumference 109.0 cm
+R_shunt, V_bat = 0.25, 12.7                # ohm; V per battery, open circuit, ASSUMED (not recorded)
+B_sensor_3ch = {4930: 25.5, 4931: 25.6}    # G, |B| of the three channels, bias phase (Hall-probe-paper, plot_shot_4931.py)
 
-def coil_axis(u, R_in, R_out):
-    """Antiderivative in u (axial distance from the field point to a face) of the on-axis field of a thick coil."""
-    return u * np.log((R_out + np.hypot(R_out, u)) / (R_in + np.hypot(R_in, u)))
 
-def B_per_I(zp, t, N, z_mid):
-    """On-axis Bz per ampere [G/A] at probe position zp [m] for the coil pair, uniform J = N I / (t h) in each."""
-    R_in, hc, s = R_out - t, z_out - z_in, zp - z_mid
-    B = 0.0
-    for z1, z2 in ((z_in, z_out), (-z_out, -z_in)):
-        B += coil_axis(z2 - s, R_in, R_out) - coil_axis(z1 - s, R_in, R_out)
-    return 1e4 * mu0 * N / (t * hc) / 2 * B
+def B_per_I(z, w, N, z0):
+    """On-axis Bz per ampere [G/A] at z [cm] from the nominal midplane, uniform J = N I / (w h) in each coil."""
+    R_in, s = R_out - w, z - z0
+    F = lambda u: u * np.log((R_out + np.hypot(R_out, u)) / (R_in + np.hypot(R_in, u)))
+    return 1e2 * 1e4 * mu0 * N / (2 * w * (z_out - z_in)) * (F(z_out - s) - F(z_in - s) + F(-z_in - s) - F(-z_out - s))
+
 
 # ---- 1. Fit the DC scan
-d = np.genfromtxt(here / "Battery_summary.csv", delimiter=",", names=True, dtype=None, encoding=None)
-series = np.array([int(f.split()[0]) for f in d["folder"]])
-zp, BI, sBI = d["z"] / 100, d["B_per_I_G_per_A"], d["B_per_I_std_G_per_A"]
+d = np.genfromtxt(here / "bias_field_points.csv", delimiter=",", names=True)
+nb, z, I, B = d["batteries"], d["z_cm"], d["I_A"], d["B_axial_G"]
+BI = B / I
 
 fits = {}
-for label, use in (("all 5 series", series > 0), ("without 5 batteries", series < 5)):
-    res = least_squares(lambda p: (B_per_I(zp[use], *p) - BI[use]) / sBI[use], x0=(0.017, 160, 0.60))
-    t, N, z_mid = res.x
-    cov = np.linalg.inv(res.jac.T @ res.jac) * np.sum(res.fun**2) / (use.sum() - 3)
-    rms = np.sqrt(np.mean((B_per_I(zp[use], *res.x) - BI[use]) ** 2))
+for label, use in (("all 5 series", nb > 0), ("1 to 4 batteries", nb < 5)):
+    res = least_squares(lambda p: B_per_I(z[use], *p) - BI[use], x0=(1.7, 168, -0.4))
+    w, N, z0 = res.x
+    rms = np.sqrt(np.mean(res.fun**2))
+    cov = np.linalg.inv(res.jac.T @ res.jac) * rms**2 * use.sum() / (use.sum() - 3)
     fits[label] = res.x
-    print(f"fit, {label:20s}: t = {100 * t:.2f} +- {100 * np.sqrt(cov[0, 0]):.2f} cm (R_in = {100 * (R_out - t):.2f} cm), "
-          f"N = {N:.1f}, midplane on probe scale z_mid = {100 * z_mid:.2f} +- {100 * np.sqrt(cov[2, 2]):.2f} cm, "
-          f"B/I(centre) = {B_per_I(z_mid, *res.x):.3f} G/A, chi2/dof = {np.sum(res.fun**2) / (use.sum() - 3):.1f}, "
-          f"rms {rms:.3f} G/A")
+    print(f"fit, {label:17s}: w = {w:.2f} +- {cov[0, 0]**0.5:.2f} cm (r = {R_out - w:.2f}-{R_out:.2f} cm, "
+          f"mean radius {R_out - w / 2:.2f} cm), N = {N:.1f} +- {cov[1, 1]**0.5:.1f} (fit) +- {0.04 * N:.0f} (shunt), "
+          f"z0 = {z0:.2f} +- {cov[2, 2]**0.5:.2f} cm (probe z = {60 + z0:.2f} cm), rms {rms:.3f} G/A, "
+          f"B/I(centre) = {B_per_I(z0, *res.x):.3f} G/A")
+p = fits["all 5 series"]
+centre = B_per_I(p[2], *p)
 
-# Midplane from the data alone: the minimum of a parabola through the five lowest central points of each series.
-zmins = []
-for s in range(1, 6):
-    m = (series == s) & (np.abs(zp - 0.60) < 0.1)          # the dip between the coils (z = 50-70 cm)
-    i0 = np.argsort(BI[m])[:5]
-    c = np.polyfit(zp[m][i0], BI[m][i0], 2)
-    zmins.append(-c[1] / (2 * c[0]))
-print(f"midplane from the minimum of B/I, series 1-5: {', '.join(f'{100 * v:.1f}' for v in zmins)} cm "
-      f"(mean {100 * np.mean(zmins):.2f} cm)")
+# Solver geometry: r = 15.60-17.35 cm, z = +-(24.22-26.20) cm, N = 169.
+w_s, N_s = 1.75, 169.0
+BI_s = B_per_I(0, w_s, N_s, 0)
+print(f"solver coils (w = {w_s:.2f} cm, N = {N_s:.0f}): B/I(centre) = {BI_s:.3f} G/A")
 
-# Solver geometry (rounded, as in the PDF recipe): r = 15.60-17.35 cm, z = +-(24.22-26.20) cm, N = 163.
-t_s, N_s = 0.0175, 163.0
-print(f"solver coils (t = {100 * t_s:.2f} cm, N = {N_s:.0f}): B/I(centre) = {B_per_I(0, t_s, N_s, 0):.3f} G/A")
+# ---- 2. Bias field during the shots
+q5 = nb == 5
+I5 = I[q5].mean()
+B5 = np.mean(B[q5 & (abs(z - p[2]) < 6)] / B_per_I(z[q5 & (abs(z - p[2]) < 6)], *p)) * centre
+R5 = 5 * np.array([V_bat, V_bat - 0.3, V_bat + 0.3]) / I5          # total resistance with the shunt [ohm]
+gain = R5 / (R5 - R_shunt)
+B_shot = B5 * gain
+I_eq = B_shot[0] / BI_s
+print(f"5-battery scan: I = {I5:.3f} A, centre field {B5:.2f} G (B/I over the fit {B5 / (I5 * centre):.3f}), "
+      f"R = {R5[0]:.2f} ohm -> without the shunt x{gain[0]:.4f}")
+print(f"bias field at the centre during the shots: {B_shot[0]:.2f} G (V_bat +-0.3 V: {B_shot[2]:.2f}-{B_shot[1]:.2f} G)"
+      f" -> solver I_coil = {I_eq:.3f} A with N = {N_s:.0f}")
 
-# ---- 2. Coil current during the shots
-I_scan = d["I_avg_A"][series == 5].mean()                  # 5 batteries, with the shunt
-V_bat = np.array([12.6, 13.0])                             # rested lead-acid EMF range per battery [V]
-R_scan = 5 * V_bat / I_scan                                # total circuit resistance during the scan [ohm]
-gain = R_scan / (R_scan - 0.25)                            # removing the 0.25 ohm shunt
-I_shot = I_scan * gain.mean()
-dI = I_shot * np.hypot(np.ptp(gain) / 2 / gain.mean(),     # battery EMF
-                       np.ptp(d["I_avg_A"][series == 5]) / 2 / I_scan)   # sag of the 5-battery current over the scan
-print(f"5-battery scan: I = {I_scan:.3f} A (range {d['I_avg_A'][series == 5].min():.2f}-"
-      f"{d['I_avg_A'][series == 5].max():.2f} A), R = {R_scan[0]:.2f}-{R_scan[1]:.2f} ohm -> "
-      f"without the shunt x{gain[0]:.4f}-{gain[1]:.4f}: I_shot = {I_shot:.2f} +- {dI:.2f} A")
-print(f"vacuum field at the centre during the shots: {B_per_I(0, t_s, N_s, 0) * I_shot:.1f} G "
-      f"(DC scan with the shunt: {B_per_I(0, t_s, N_s, 0) * I_scan:.1f} G)")
-
-# ---- 3. Hall sensor position in shots 4930/4931
-B_sensor = []
+# ---- 3. Hall sensor position and hs_y in shots 4930/4931
 for f in sorted((here.parent / "shots").glob("493[01]_*.csv")):
     s = np.genfromtxt(f, delimiter=",", names=True)
     t, hs = s["t_s"], s["hs_y"]
     offset = hs[t < 0.015].mean()                          # before the bias coils turn on
     vac = hs[(t > 0.04) & (t < 0.08)].mean() - offset      # bias on, RMF off (RMF enable at ~90 ms)
     pl = hs[(t > 0.2) & (t < 0.38)].mean() - offset        # RMF on, steady plasma
-    B_sensor.append(abs(vac))
-    print(f"shot {f.name[:4]}: hs_y offset {offset:.2f} G, vacuum {vac:+.2f} G, with plasma {pl:+.2f} G "
-          f"(change {pl - vac:+.1f} G)")
-B_s = np.mean(B_sensor)
-BI_s = B_s / I_shot
-dBI = BI_s * np.hypot(dI / I_shot, 0.1 / B_s)
+    n = int(f.name[:4])
+    Bs = B_sensor_3ch[n]
+    dz = lambda target: brentq(lambda x: B_per_I(p[2] + x, *p) - target, 0, 22)
+    print(f"shot {n}: hs_y vacuum {vac:+.2f} G, with plasma {pl:+.2f} G (change {pl - vac:+.1f} G); "
+          f"three channels {Bs} G -> B/I = {Bs / I_eq:.3f} G/A -> {dz(Bs / I_eq):.1f} cm from the midplane on the fit, "
+          f"on the axis")
 
-t_a, N_a, z_mid_a = fits["all 5 series"]
-dz = lambda target: brentq(lambda x: B_per_I(z_mid_a + x, t_a, N_a, z_mid_a) - target, 0, 0.22)
-dz0, dz_lo, dz_hi = dz(BI_s), dz(BI_s - dBI), dz(BI_s + dBI)
-print(f"sensor: |B| = {B_s:.2f} G, B/I = {BI_s:.3f} +- {dBI:.3f} G/A -> {100 * dz0:.1f} cm from the midplane "
-      f"(range {100 * dz_lo:.1f}-{100 * dz_hi:.1f} cm), on the axis. Inside the vessel this is the only solution.")
-
-# Same, read directly off the measured curve (weighted mean of the series), on each side of the midplane.
-zu = np.unique(zp)
-BIm = np.array([np.average(BI[zp == v], weights=sBI[zp == v] ** -2) for v in zu])
-for side, sel in (("below", zu < z_mid_a - 0.02), ("above", zu > z_mid_a + 0.02)):
-    zz, bb = zu[sel], BIm[sel]
-    zz, bb = (zz[::-1], bb[::-1]) if side == "below" else (zz, bb)
-    k = np.argmax(bb > BI_s)                               # first point past the target, walking away from the midplane
-    zx = np.interp(BI_s, bb[k - 1:k + 1], zz[k - 1:k + 1])
-    print(f"  measured curve, {side} the midplane: probe z = {100 * zx:.1f} cm ({100 * abs(zx - z_mid_a):.1f} cm from it)")
+# Same, read off the measured 5-battery curve raised by the shunt gain, on each side of the midplane.
+q = q5 & (abs(z) < 24)
+for side in (-1, 1):
+    m = q & (side * (z - p[2]) > 0)
+    o = np.argsort(abs(z[m] - p[2]))
+    print(f"  measured 5-battery curve, {'below' if side < 0 else 'above'} the midplane: "
+          f"{np.interp(B_sensor_3ch[4931], B[m][o] * gain[0], abs(z[m] - p[2])[o]):.1f} cm")

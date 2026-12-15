@@ -21,7 +21,7 @@ Run with `python vN_....py`. Needs numpy, scipy and matplotlib.
 **Goals**
 1. Find the equilibrium flux ψ(r, z), the separatrix and the profiles of n, Bz and Jθ for Q-REX conditions.
 2. Close the model with physics (torque balance, then particle and power balance) rather than free profile parameters.
-3. Compare with the measurements: the hs_y field change (+41 G in shot 4931, +44 G in reversed-bias shot 4930, on the axis 9.8 cm from the midplane), flux loops and photos of the discharge.
+3. Compare with the measurements: the hs_y field change (+41 G in shot 4931, +44 G in reversed-bias shot 4930, on the axis 9.8 cm from the midplane), flux loops and photos of the discharge. The hs_y change is an upper bound for now: about 27 G of it appears in the first 14 ms, before the plasma couples, so part may be the probe's response to the RMF (Hall-probe paper, Sec. 5). Shots with the RMF and no gas will separate the two.
 4. Judge whether the Solov'ev and rigid-rotor simplifications are justified for Q-REX.
 
 ## 2. Model
@@ -45,25 +45,26 @@ Locally this gives ωe/ω = (γ²/2) / (1 + γ²/2) with γ = e B_ω / (m_e ν_e
 - **Grid:** uniform, h = 0.5 cm, on the half domain 0 ≤ r ≤ 31.5 cm, 0 ≤ z ≤ 47.5 cm. That is twice the vessel size, with 64 × 96 nodes.
 - **Discretisation:** second-order finite differences, with the sparse LU factorised once.
 - **Boundary conditions:** ψ = 0 on the axis and ∂ψ/∂z = 0 at the midplane (up–down symmetry). On the outer edge, ψ comes from a Green's-function sum over all currents (free boundary, see the appendix).
-- **Coils (v1, v2):** each coil is a uniform-J rectangle carrying N·I. They are not put on the grid: the bundle is only 3–4 cells, and gridding it gives about 4.5% error at the vessel corner, 4.5 mm from the coil. Instead ψ_ext is computed once on every node as a Green's-function sum over 8 × 8 Gauss–Legendre filaments per coil. This is converged to 10⁻⁷ in |B| in the vessel and matches the closed-form on-axis field. Since Δ*ψ_ext = 0 in the vessel, Ampère's law in the residual uses the plasma part ψ − ψ_ext.
+- **Coils (v1, v2):** each coil is a uniform-J rectangle carrying N·I. They are not put on the grid: the bundle is only 3–4 cells, and gridding it gives about 4.5% error at the vessel corner, 4.5 mm from the coil. Instead ψ_ext is computed once on every node as a Green's-function sum over 8 × 8 Gauss–Legendre filaments per coil. Against a 64 × 64 reference, the error in |B| is 2 × 10⁻⁶ at the vessel corner (the worst point), 10⁻¹⁶ on the wall at z = 20 cm and 10⁻¹² on the axis, where it matches the closed-form field to 10⁻¹³. One loop per coil would give 2% at the corner, and 8 × 8 equal cells 5 × 10⁻⁴. Since Δ*ψ_ext = 0 in the vessel, Ampère's law in the residual uses the plasma part ψ − ψ_ext.
 - **Iteration:** Picard iteration under-relaxed by 0.3. At each step the amplitude is fixed by the O-point flux ψ_O, equivalently the trapped flux Φ_trap = 2π|ψ_O|. Fixing Ip instead fails, because Ip(plasma strength) has a fold.
 - **Convergence check:** the force-balance residual |J × B − ∇p| / |∇p|, with J taken from Ampère's law. It reaches about 10⁻⁸.
 
-**Geometry** (from jtpaquet/FRCvisualization and the DC characterisation)
+**Geometry** (from jtpaquet/FRCvisualization and jtpaquet/Hall-probe-paper, Sec. 5)
 - **Vessel:** 315.0 mm diameter by 475.4 mm tall. Plasma is allowed only inside it.
-- **Bias coils** (`measurements/bias_coils/`): uniform-J rectangles at r = 15.60–17.35 cm and z = ±(24.22–26.20) cm, with N = 163 effective turns each.
+- **Bias coils** (`measurements/bias_coils/`): uniform-J rectangles at r = 15.60–17.35 cm and z = ±(24.22–26.20) cm, with N = 169 effective turns each.
   - The axial faces come from a ruler and the outer radius from the circumference (109.0 cm).
-  - The radial width (1.75 cm), N and the midplane were fitted to the on-axis DC scan (shots 4949–5178, 1–5 batteries, 230 points). The result is B/I = 2.04 G/A at the centre and 0.09–0.12 G/A rms.
-  - The coil-pair midplane is at z = 59.56 cm on the probe scale.
-  - The field depends only on N·I. With N = 163 and the current on the same shunt scale, the shunt calibration error cancels.
-- **Coil current:** the circuit during the shots was 5 batteries, the coils, a 2 Ω series resistor and a 0.2 Ω protection resistor. The DC scan added a 0.25 Ω shunt and read 8.05 A. Without the shunt the current is 3.2% higher, I = 8.31 ± 0.15 A, which gives **B₀ = 16.9 G** at the centre. The earlier 20 G estimate predates the 2 Ω resistor.
-- **Hall sensor (hs_y):** on the axis, **9.8 ± 0.3 cm** from the midplane. It reads 24.4 G in vacuum, which is B/I = 2.93 G/A on the measured curve. That puts it at probe z ≈ 49.7 or 69.5 cm; the side is not determined by the data.
+  - The radial width (1.75 cm, mean radius 16.5 cm), N and the midplane were fitted to the on-axis DC scan (230 shots, 1–5 batteries), with the field from the three Hall channels through the full calibration matrix. The result is B/I = 2.11 G/A at the centre and 0.11 G/A rms, about 3 mm of probe position.
+  - The coil-pair midplane is 0.43 cm below the nominal midplane, at z = 59.57 cm on the probe scale.
+  - The winding has 150 turns, and the coil inductance (30 mH) agrees with that. N = 169 is higher because the 0.25 Ω shunt reads the current low. The field depends only on N·I, so with the current on the same shunt scale the shunt error cancels.
+  - The earlier fit (N = 163, 2.04 G/A) read the field from the y channel alone, which misses about 3.5% of it (the y sensor is tilted 15° and the board pitched about 7°).
+- **Coil current:** the circuit during the shots was 5 batteries, the coils, a 2 Ω series resistor and a 0.2 Ω protection resistor. The DC scan added a 0.25 Ω shunt. Without it the field is 3.3% higher, which gives **B₀ = 17.9 ± 0.5 G** at the centre. The solver uses I_coil = 8.48 A on the shunt scale, which gives 17.9 G with N = 169. The earlier 20 G estimate predates the 2 Ω resistor.
+- **Hall sensor:** on the axis, **9.8 ± 0.3 cm** from the coil-pair midplane. Its three channels give 25.6 G in vacuum (hs_y alone reads 24.4 G), which is B/I = 3.02 G/A on the fitted curve. The side of the midplane is not determined by the data.
 
 **Inputs and placeholders**
 
 | Input | Value | Status |
 |---|---|---|
-| I_coil | 8.31 A × 163 turns → B₀ = 16.9 G | measured (DC scan, corrected for the 0.25 Ω shunt). v0 still uses a uniform 20 G |
+| I_coil | 8.48 A × 169 turns → B₀ = 17.9 G | measured (DC scan, corrected for the 0.25 Ω shunt). v0 still uses a uniform 20 G |
 | T = Te + Ti | 5 eV | placeholder. Sustaining argon ionisation needs Te ≈ 2–4 eV |
 | f_RMF | 249.3 kHz | measured |
 | B_ω | 5 G | placeholder (needs absolute b-dot calibration) |
@@ -71,19 +72,21 @@ Locally this gives ωe/ω = (γ²/2) / (1 + γ²/2) with γ = e B_ω / (m_e ν_e
 | σ_en | 10⁻¹⁹ m² | estimate for a few eV |
 | Φ_trap | 22 µWb | free parameter (v1 and v2). Should become an output |
 
-## 3. Current results (B₀ = 16.9 G from the coils, T = 5 eV; v0: uniform 20 G)
+## 3. Current results (B₀ = 17.9 G from the coils, T = 5 eV; v0: uniform 20 G)
 
 | | v0 (uniform bias) | v1 rigid rotor | v1 Solov'ev | v2 (B_ω = 5 G) |
 |---|---|---|---|---|
-| ωe/ω_RMF | 1 | 1 | – | 0.047 |
-| Ip | −974 A | −609 A | −550 A | −1068 A |
-| Rs | 10.5 cm | 12.3 cm | 11.2 cm | 15.6 cm (at the wall) |
-| Bz(0, 0) | −20.3 G | −13.7 G | −22.3 G | −11.1 G |
-| n_max | 4.6 × 10¹⁸ m⁻³ | 3.5 × 10¹⁸ m⁻³ | 3.9 × 10¹⁸ m⁻³ | 1.8 × 10¹⁹ m⁻³ |
+| ωe/ω_RMF | 1 | 1 | – | 0.046 |
+| Ip | −974 A | −636 A | −575 A | −1110 A |
+| Rs | 10.5 cm | 11.9 cm | 10.8 cm | 15.4 cm (near the wall) |
+| Bz(0, 0) | −20.3 G | −14.7 G | −24.1 G | −11.3 G |
+| n_max | 4.6 × 10¹⁸ m⁻³ | 3.9 × 10¹⁸ m⁻³ | 4.5 × 10¹⁸ m⁻³ | 1.9 × 10¹⁹ m⁻³ |
+
+Going from 16.9 to 17.9 G (the coil update) changed Ip by 4–5% and Rs by 3–4%.
 
 **Findings**
 - **Shape and size:** the coils, not the pressure profile, mostly set the separatrix shape. For a separatrix at the wall, as in Jones's Fig. 5, the trapped flux must be about 10 µWb per radian.
-- **Rotation:** at 50 mTorr, electron–neutral friction dominates, at 86% of the friction in v2. With γ ≈ 0.3 the electrons rotate at only about 5% of ω_RMF, the density is nearly flat, and the FRC fills the vessel.
+- **Rotation:** at 50 mTorr, electron–neutral friction dominates, at 85% of the friction in v2. With γ ≈ 0.4 the electrons rotate at only about 5% of ω_RMF, the density is nearly flat, and the FRC fills the vessel.
 - **Density is too high:** v2's density conflicts with the power budget. Holding 2 × 10¹⁹ m⁻³ against ambipolar losses (about 0.4 ms) would need about 30 kW, and there is at most 0.6 kW. This points to n ≈ 10¹⁷–10¹⁸ m⁻³, and so to a larger B_ω or a faster ωe.
 - **Reversed bias (shot 4930):** no confined equilibrium exists. J × B pushes outward, and the rigid-rotor model puts all the plasma at the vessel corners. Getting a physical answer needs particle balance. This script was dropped.
 - **Central rod (25 mm):** only about a 2% effect on Ip and Bz in this model. A limiter condition would capture the real loss to the rod.
@@ -101,10 +104,12 @@ Locally this gives ωe/ω = (γ²/2) / (1 + γ²/2) with γ = e B_ω / (m_e ν_e
 - [ ] v3: replace uniform `B_w` with B_ω(r, z) from the penetration code. Test the fixed-n_O normalisation, which risks the fold near the FRC limit.
 - [ ] v3: scan B₀ at fixed B_ω (about 12–25 G) and compare Rs and Ip with the trend in Jones's Fig. 5.
 - [ ] Validation: rerun at h = 0.25 cm (Rs and Ip should change by less than 1%). Run the Solov'ev benchmark Iθ/B_ext = 5R/μ₀ against Jones's 92 A/G.
-- [ ] Fit Φ_trap (or n_O) and B_ω to the hs_y change (+41 G in shot 4931, sensor on the axis 9.8 cm from the midplane) and the flux-loop step.
+- [ ] Fit Φ_trap (or n_O) and B_ω to the hs_y change (+41 G in shot 4931, sensor on the axis 9.8 cm from the midplane) and the flux-loop step. Wait for the RMF shots without gas: part of the change may be the probe's response to the RMF.
 - [ ] v4: ion rotation.
 - [x] New DC Bz(z) scan, coil geometry refit, coil current during the shots and Hall sensor z position (`measurements/bias_coils/`).
-- [ ] Low priority, measurements: absolute B_ω from the b-dots, which side of the midplane the Hall sensor is on, a coil-current monitor during shots.
+- [x] Coils refit with the three-axis field from the Hall-probe paper: N = 169, B₀ = 17.9 G (was 163 and 16.9 G).
+- [ ] Measurements: RMF shots without gas, with and without the bias, to separate the probe's RMF response from the plasma field.
+- [ ] Low priority, measurements: absolute B_ω from the b-dots, which side of the midplane the Hall sensor is on, a coil-current monitor during shots, the battery voltage.
 
 ---
 
