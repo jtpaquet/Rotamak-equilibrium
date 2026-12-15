@@ -21,6 +21,8 @@ Options (see IDEAS below), each idea adds to the previous one:
     omega       'const'      one omega_e from the torque balance over the whole plasma (v2)
                 'psi'        omega_e(psi) from the torque balance on each flux surface
     rmf         'uniform'    B_w uniform (full penetration)  |  'penetration'  B_w(r, z) from the skin effect at the slip
+                'closed'     as 'penetration', with the n = 1 current closed inside the vessel, J.n = 0 at the walls
+                             (idea 6C candidate, see the section 'idea 6C' below)
     norm        'nO'         fixed peak density n_O (v2's value): Phi_trap, Ip and Rs are outputs
                 'phi'        fixed trapped flux Phi_trap (as v2). Has no solution once Te comes from the particle
                              balance (~1.6 eV): e-i friction then caps the current below the 22 uWb of v2
@@ -62,6 +64,7 @@ IDEAS[3] = {**IDEAS[2], "omega": "psi"}
 IDEAS[4] = {**IDEAS[3], "rmf": "penetration"}
 IDEAS[5] = {**IDEAS[4], "norm": "power"}
 IDEAS["6A"] = {**IDEAS[5], "energy": "psi"}      # candidate for idea 6: electron energy balance, Te(psi)
+IDEAS["6C"] = {**IDEAS[5], "rmf": "closed", "relax_we": 0.3}   # candidate for idea 6: n = 1 RMF current closed in the vessel
 
 # ---------------------------------------------------------------- geometry, grid, coils (as v2)
 Rv, Zv = 0.1575, 0.2377
@@ -218,6 +221,16 @@ def collisions(P, Te, n, n_n):
 def penetration(sig_slip, Bw):
     """|A_z1|^2 on the vessel nodes. (1/r)(r A')' - A/r^2 + A_zz + i mu0 sigma (w - w_e) A = 0, A = Bw r in vacuum.
     Axis A = 0, dA/dz = 0 at z = 0 and z = Z_dom, Robin A + r A_r = 2 Bw r at r = R_dom (n = 1 vacuum matching)."""
+    A, rhs, _ = penetration_matrix(sig_slip, Bw)
+    # complex system as a real 2x2 block system: splu on it is about 10x faster than spsolve on the complex matrix
+    Big = sp.bmat([[A.real, -A.imag], [A.imag, A.real]]).tocsc()
+    y = splu(Big).solve(np.concatenate([rhs.real, rhs.imag]))
+    Af = np.zeros((Nr, Nz), complex); Af[1:] = (y[:rhs.size] + 1j * y[rhs.size:]).reshape(Nr - 1, Nz)
+    return np.abs(Af[:nr_v, :nz_v]) ** 2
+
+
+def penetration_matrix(sig_slip, Bw):
+    """Matrix, right-hand side and numbering of the unknowns (r > 0 nodes) of penetration()."""
     uid = -np.ones((Nr, Nz), int); uid[1:] = np.arange((Nr - 1) * Nz).reshape(Nr - 1, Nz)   # unknowns: r > 0
     I, J = [a.ravel() for a in np.meshgrid(np.arange(1, Nr), np.arange(Nz), indexing="ij")]
     ri, me_ = r[I], uid[I, J]
@@ -236,17 +249,17 @@ def penetration(sig_slip, Bw):
                   uid[I, up], uid[I, dn], me_],
                  [rp[~last] / (ri[~last] * h**2), cg, rm[inner] / (ri[inner] * h**2),
                   np.full(I.size, 1 / h**2), np.full(I.size, 1 / h**2), diag], I.size)
-    # complex system as a real 2x2 block system: splu on it is about 10x faster than spsolve on the complex matrix
-    Big = sp.bmat([[A.real, -A.imag], [A.imag, A.real]]).tocsc()
-    y = splu(Big).solve(np.concatenate([rhs.real, rhs.imag]))
-    Af = np.zeros((Nr, Nz), complex); Af[1:] = (y[:rhs.size] + 1j * y[rhs.size:]).reshape(Nr - 1, Nz)
-    return np.abs(Af[:nr_v, :nz_v]) ** 2
+    return A, rhs, uid
 
 
-def rmf_drive(P, Te, n_v, we, Bw, n_n, w_rmf):
-    """Collision frequencies, conductivity sigma, |A_z|^2 and the RMF torque per unit slip a = 1/2 sigma |A_z|^2."""
+def rmf_drive(P, Te, n_v, we, Bw, n_n, w_rmf, psi=None):
+    """Collision frequencies, conductivity sigma, |A_z|^2 and the RMF torque per unit slip a = 1/2 sigma |A_z|^2.
+    psi (static field) is used by rmf = 'closed' only."""
     nu_en, nu_ei = collisions(P, Te, n_v, n_n)
     sig = n_v * e**2 / (me * (nu_en + nu_ei))
+    if P["rmf"] == "closed":          # idea 6C: the n = 1 current closes inside the vessel (section 'idea 6C' below)
+        cl = rmf_closed(psi, sig, nu_en + nu_ei, np.maximum(w_rmf - we, 0), Bw, P)
+        return nu_en, nu_ei, sig, cl["A2"], cl["a"]
     if P["rmf"] == "uniform":
         A2 = (Bw * Rvn) ** 2
     else:
@@ -521,6 +534,9 @@ def solve(opts, start=None, maxit=4000, tol=1e-8):
     else:
         psi, Te, Bw, nO, we, s = (start[k] for k in ("psi", "Te", "B_w", "n_O", "we", "s"))
     hist, wc = defaultdict(list), None
+    if P["rmf"] == "closed" and start is None:           # idea 6C: start from the solution with the open current (from
+        start = solve({**opts, "rmf": "penetration"}, maxit=maxit, tol=1e-5)   # the cold start the 5 mTorr case fails)
+        psi, Te, Bw, nO, we, s = (start[k] for k in ("psi", "Te", "B_w", "n_O", "we", "s"))
     # >>> idea 6A: Te on the surfaces psi_j (Tq) and the level y6 = P_heat / n_O. Without a Te(psi) start, continue from
     # the uniform-Te solution (from the cold start the Picard iteration falls into a 2-cycle)
     E6 = P["energy"] == "psi"
@@ -541,7 +557,7 @@ def solve(opts, start=None, maxit=4000, tol=1e-8):
             eg = te_grid(psi_v, s)
             Tl = te_nodes(eg, Tq)
         # 1. collisions and RMF: drive per unit slip a, friction per unit omega_e b
-        nu_en, nu_ei, sig, A2, a = rmf_drive(P, Tl, n_v, we, Bw, n_n, w_rmf)
+        nu_en, nu_ei, sig, A2, a = rmf_drive(P, Tl, n_v, we, Bw, n_n, w_rmf, psi)
         b = me * n_v * (nu_en + nu_ei) * Rvn**2
         # 2. power balance: B_w such that the absorbed RMF power pays for the ionisation losses (half step, a ~ B_w^2)
         dB = 0.0
@@ -559,7 +575,8 @@ def solve(opts, start=None, maxit=4000, tol=1e-8):
             pc, wc_new = np.array([psi_v.min(), psi_v.max() + 1e-12]), np.array([wn, wn])
         else:
             pc, wc_new = omega_of_psi(psi_v, a, b, w_rmf)
-        wc = wc_new if wc is None else 0.5 * wc + 0.5 * wc_new
+        q = P.get("relax_we", 0.5)                      # idea 6C: under-relaxation of omega_e (0.5 elsewhere)
+        wc = wc_new if wc is None else (1 - q) * wc + q * wc_new
         if E6:                                           # idea 6A: U = Int omega_e / T dpsi + ln T
             U, we_new = potential_T(psi_v, pc, wc, eg, Tq, P["Ti_eV"])
         else:
@@ -627,7 +644,7 @@ def diagnostics(st):
     n_v = st["n_O"] * st["s"]
     if "Te_x" in st:                                     # idea 6A: Te(psi) on the vessel nodes
         T = st["Te_x"] + P["Ti_eV"]
-    nu_en, nu_ei, sig, A2, a = rmf_drive(P, st.get("Te_x", Te), n_v, we, st["B_w"], n_n, w_rmf)
+    nu_en, nu_ei, sig, A2, a = rmf_drive(P, st.get("Te_x", Te), n_v, we, st["B_w"], n_n, w_rmf, st["psi"])
     nu_iz = n_n * K_iz(Te)
     # drag fraction: |J x B - grad p| / |grad p| with J x B = -e n w_e grad psi, p = n T
     gpr, gpz = np.gradient(n_v * T * e, h)
@@ -695,3 +712,205 @@ def load_v2():
     n, Jt, _ = g["fields"](s)
     return dict(psi=s["psi"], n=n, Jt=Jt, we=s["we"], n_O=n.max(), Te=g["T_eV"], B_w=g["B_w"], w_rmf=g["w_rmf"],
                 **equilibrium(s["psi"], psi_ext, Jt))
+
+
+# ================================================================ idea 6C: closure of the n = 1 RMF current
+# rmf = 'penetration' drives J_z = sigma E_z along z and lets it stop at the end walls (div J != 0). Here an n = 1
+# potential phi(r, z) e^{i(theta - w t)} closes it. In the electron frame (local slip w_s = w - w_e(psi)):
+#     E = i w_s A_z z - grad phi,  grad = (d_r, i/r, d_z),   J = sigma_hat . E,
+#     sigma_hat = sigma b b + sigma_perp (1 - b b) + sigma_H b x,  sigma_perp = sigma / (1 + x^2),  sigma_H = x sigma_perp,
+# b = (b_r, 0, b_z) along the static field (from psi), x = e|B| / (m_e nu_e). Electrons only: the ions, held by the
+# neutrals, would carry ~2 % of the perpendicular current. phi solves (Q1 finite elements, Galerkin: the discrete
+# dissipation is >= 0 and equals the power taken from the RMF, also for a strongly anisotropic, tilted sigma_hat)
+#     div(sigma_hat grad phi) = div(sigma_hat E_ind),  phi = 0 on the axis (n = 1) and at z = 0 (odd in z),
+#     J.n = 0 at r = R_v and z = Z_v (the natural condition of the weak form).
+# The closed J_z sources A_z (Coulomb gauge: lap A_z = -mu0 J_z component by component), so A_z and phi are solved
+# together. The field of the closing currents J_r, J_theta (A_r, A_theta, hence an RMF B_z) is left out.
+# Torque density on the electrons r <(J x B)_theta> = r <J_z B_r - J_r B_z> = Im(J_z A*) / 2, because B_r = i A / r and
+# the RMF has no B_z in the A_z-only model. a = torque / w_s then replaces sigma |A|^2 / 2 in the torque and power balance.
+# solve() starts 'closed' from the 'penetration' solution; IDEAS['6C'] under-relaxes omega_e (0.3: 5 mTorr cycles at 0.5).
+def _csolve(M, rhs):
+    """Complex sparse solve as a real 2 x 2 block system with splu (as in penetration)."""
+    M = sp.csc_matrix(M)
+    y = splu(sp.bmat([[M.real, -M.imag], [M.imag, M.real]]).tocsc()).solve(np.concatenate([rhs.real, rhs.imag]))
+    return y[:rhs.size] + 1j * y[rhs.size:]
+
+
+def bias_field(psi):
+    """B_r, B_z [T] on the vessel nodes: B_r = -psi_z / r, B_z = psi_r / r (axis: B_z = 2 psi / r^2, B_r = 0)."""
+    ps = psi[:nr_v + 1, :nz_v + 1]
+    Br, Bz = np.zeros((nr_v, nz_v)), np.zeros((nr_v, nz_v))
+    Bz[1:] = (ps[2:, :nz_v] - ps[:nr_v - 1, :nz_v]) / (2 * h) / rv[1:, None]
+    Bz[0] = 2 * ps[1, :nz_v] / h**2
+    Br[1:, 1:] = -(ps[1:nr_v, 2:] - ps[1:nr_v, :nz_v - 1]) / (2 * h) / rv[1:, None]
+    return Br, Bz
+
+
+def conductivity_tensor(sig, x, br, bz, hall=True):
+    """(..., 3, 3) electron conductivity in (r, theta, z) for a static field along b = (br, 0, bz), x = w_ce / nu_e."""
+    sp_, d = sig / (1 + x**2), sig * x**2 / (1 + x**2)          # perpendicular, parallel - perpendicular
+    sh = sig * x / (1 + x**2) * hall
+    S = np.zeros(np.shape(sig) + (3, 3))
+    S[..., 0, 0], S[..., 0, 1], S[..., 0, 2] = sp_ + d * br**2, -sh * bz, d * br * bz
+    S[..., 1, 0], S[..., 1, 1], S[..., 1, 2] = sh * bz, sp_, -sh * br
+    S[..., 2, 0], S[..., 2, 1], S[..., 2, 2] = d * br * bz, sh * br, sp_ + d * bz**2
+    return S
+
+
+def closure_ops(S, ws, hh, ends="wall"):
+    """Q1 finite elements for the n = 1 potential on an (nr, nz) node grid (axis i = 0, midplane j = 0, spacing hh) plus
+    one node row on each wall, half a cell beyond the last nodes (the walls of the particle control volumes). S (nr, nz,
+    3, 3) and ws are copied to the wall nodes; 2 x 2 Gauss points per element, weights w_q = r dr dz. Weak form of
+    div J = 0, with J.n = 0 at the walls as the natural condition:
+        sum_q w_q conj(grad psi) . J = 0 for every node function psi,  J = S . (E_ind - grad phi),  grad = (d_r, i/r, d_z)
+    so that the discrete dissipation sum_q w_q Re(E* . S . E) is >= 0 and equals sum_q w_q w_s Im(J_z A*) exactly.
+    ends = 'open': the current leaves through z = Z_wall with d phi/dz = 0 there (test of an infinitely long plasma).
+    Returns sparse operators on phi and A given on the element nodes (flattened, (nr + 1) x (nz + 1)):
+    K = Kp phi + Ka A (weak residual), Gauss-point fields E_c = Ep[c] phi + Ea[c] A and currents J_c = Jp[c] phi + Ja[c] A,
+    and Pn: Gauss-point density -> node value (integral over the node's control volume / that volume)."""
+    nr, nz = S.shape[:2]
+    rn, zn = np.r_[hh * np.arange(nr), (nr - 0.5) * hh], np.r_[hh * np.arange(nz), (nz - 0.5) * hh]
+    NR, NZ = nr + 1, nz + 1
+    kk = np.arange(NR * NZ).reshape(NR, NZ)
+    ext = lambda F: np.concatenate([F, F[-1:]], 0)[:, list(range(nz)) + [nz - 1]].reshape(NR * NZ, *F.shape[2:])
+    ie, je = [a.ravel() for a in np.meshgrid(np.arange(nr), np.arange(nz), indexing="ij")]
+    dr, dz = rn[ie + 1] - rn[ie], zn[je + 1] - zn[je]
+    corners = [kk[ie, je], kk[ie + 1, je], kk[ie, je + 1], kk[ie + 1, je + 1]]
+    rows, cols, vN, vR, vZ, rq, wq = [], [], [], [], [], [], []
+    for q, (gs, gt) in enumerate([(a_, b_) for a_ in (-1, 1) for b_ in (-1, 1)]):
+        s_, t_ = 0.5 + gs / (2 * np.sqrt(3)), 0.5 + gt / (2 * np.sqrt(3))
+        rr = rn[ie] + s_ * dr
+        rq.append(rr); wq.append(rr * dr * dz / 4)
+        for c_, N_, NR_, NZ_ in zip(corners, ((1 - s_) * (1 - t_), s_ * (1 - t_), (1 - s_) * t_, s_ * t_),
+                                    (-(1 - t_), 1 - t_, -t_, t_), (-(1 - s_), -s_, 1 - s_, s_)):
+            rows.append(q * ie.size + np.arange(ie.size)); cols.append(c_)
+            vN.append(np.full(ie.size, N_)); vR.append(NR_ / dr); vZ.append(NZ_ / dz)
+    nq = 4 * ie.size
+    mk = lambda v: sp.csr_matrix((np.concatenate(v), (np.concatenate(rows), np.concatenate(cols))), shape=(nq, NR * NZ))
+    Nq, Dr, Dz = mk(vN), mk(vR), mk(vZ)
+    rq, W, D = np.concatenate(rq), sp.diags(np.concatenate(wq)), sp.diags
+    Sq = (Nq @ ext(S).reshape(-1, 9)).reshape(nq, 3, 3)
+    iws = D(1j * (Nq @ ext(ws).ravel())) @ Nq
+    G = [Dr, 1j * D(1 / rq) @ Nq, Dz]
+    Ep, Ea = [-g for g in G], [None, None, iws]
+    Jp = [sum(D(Sq[:, c, k]) @ Ep[k] for k in range(3)) for c in range(3)]
+    Ja = [D(Sq[:, c, 2]) @ iws for c in range(3)]
+    Kp = sum(G[c].conj().T @ W @ Jp[c] for c in range(3))
+    Ka = sum(G[c].conj().T @ W @ Ja[c] for c in range(3))
+    if ends == "open":                       # minus the outflow int psi J_z r dr through z = Z_wall (d phi/dz = 0)
+        it = np.arange(nr)
+        for gs in (-1, 1):
+            s_ = 0.5 + gs / (2 * np.sqrt(3))
+            re, de = rn[it] + s_ * (rn[it + 1] - rn[it]), rn[it + 1] - rn[it]
+            mke = lambda v: sp.csr_matrix((np.r_[v[0], v[1]], (np.r_[it, it], np.r_[kk[it, -1], kk[it + 1, -1]])),
+                                          shape=(nr, NR * NZ))
+            Ne, Dre = mke((np.full(nr, 1 - s_), np.full(nr, s_))), mke((-1 / de, 1 / de))
+            Se = (Ne @ ext(S).reshape(-1, 9)).reshape(nr, 3, 3)
+            Jz_p = D(Se[:, 2, 0]) @ (-Dre) + D(Se[:, 2, 1]) @ (-1j * D(1 / re) @ Ne)
+            Jz_a = D(Se[:, 2, 2] * 1j * (Ne @ ext(ws).ravel())) @ Ne
+            We = D(re * de / 2)
+            Kp, Ka = Kp - Ne.T @ We @ Jz_p, Ka - Ne.T @ We @ Jz_a
+    # Gauss points -> nodes: integral over the node's control volume (wall nodes folded into the last particle nodes)
+    to_node = (np.minimum(np.arange(NR)[:, None], nr - 1) * nz + np.minimum(np.arange(NZ)[None, :], nz - 1)).ravel()
+    fold = sp.csr_matrix((np.ones(NR * NZ), (to_node, np.arange(NR * NZ))), shape=(nr * nz, NR * NZ))
+    vol = np.outer(np.where(np.arange(nr) == 0, hh * hh / 8, hh * hh * np.arange(nr)),
+                   np.where(np.arange(nz) == 0, hh / 2, hh))
+    Pn = D(1 / vol.ravel()) @ fold @ Nq.T @ W
+    free = ((kk // NZ > 0) & (kk % NZ > 0)).ravel()          # axis (i = 0) and midplane (j = 0): phi = 0
+    return dict(Kp=Kp.tocsr(), Ka=Ka.tocsr(), Ep=Ep, Ea=Ea, Jp=Jp, Ja=Ja, Pn=Pn.tocsr(), W=W.diagonal(), rq=rq,
+                ws_q=(Nq @ ext(ws).ravel()), Sq=Sq, Nq=Nq, free=free, nodes=(rn, zn), vol=vol, shape=(nr, nz))
+
+
+def closure_phi(ops, A):
+    """phi on the element nodes (zero on the axis and the midplane) for a given A on the element nodes."""
+    f = ops["free"]
+    phi = np.zeros(f.size, complex)
+    phi[f] = _csolve(ops["Kp"][f][:, f], -(ops["Ka"] @ A.ravel())[f])
+    return phi
+
+
+def closure_fields(ops, A, phi, br, bz):
+    """Gauss-point fields and node values (vessel nodes) of the closed n = 1 current for A, phi on the element nodes:
+    currents J (r, theta, z), torque density Im(J_z A*)/2, power densities of the parallel and perpendicular currents,
+    the weak residual (zero) and the induced-only power w_s Im(J_z A*)/2 (equal to the dissipation, summed)."""
+    a = A.ravel()
+    E = [ops["Ep"][c] @ phi + (ops["Ea"][c] @ a if c == 2 else 0) for c in range(3)]
+    J = [ops["Jp"][c] @ phi + ops["Ja"][c] @ a for c in range(3)]
+    Aq = ops["Nq"] @ a
+    nd = lambda Fq: (ops["Pn"] @ Fq).reshape(ops["shape"])
+    ext = lambda F: np.concatenate([F, F[-1:]], 0)[:, list(range(F.shape[1])) + [F.shape[1] - 1]].ravel()
+    brq, bzq = ops["Nq"] @ ext(br), ops["Nq"] @ ext(bz)
+    Epar = brq * E[0] + bzq * E[2]
+    Eperp2 = np.abs(E[0] - brq * Epar) ** 2 + np.abs(E[1]) ** 2 + np.abs(E[2] - bzq * Epar) ** 2
+    sig_par = brq**2 * ops["Sq"][:, 0, 0] + 2 * brq * bzq * ops["Sq"][:, 0, 2] + bzq**2 * ops["Sq"][:, 2, 2]
+    torque_q = 0.5 * np.imag(J[2] * np.conj(Aq))
+    return dict(J=[nd(j) for j in J], Jq=J, Eq=E, torque=nd(torque_q), torque_q=torque_q,
+                p_par=nd(0.5 * sig_par * np.abs(Epar) ** 2), p_perp=nd(0.5 * ops["Sq"][:, 1, 1] * Eperp2),
+                diss_q=0.5 * np.real(sum(np.conj(E[c]) * J[c] for c in range(3))), resid=ops["Kp"] @ phi + ops["Ka"] @ a)
+
+
+def _A_to_elements(uid):
+    """Sparse map from the A unknowns of penetration_matrix (r > 0 nodes) to the closure element nodes; the wall nodes
+    lie halfway between two grid nodes. The axis (A = 0) gives empty rows."""
+    NR, NZ = nr_v + 1, nz_v + 1
+    rows, cols, vals = [], [], []
+    for i in range(NR):
+        for j in range(NZ):
+            pts = [(ii, jj) for ii in ((i,) if i < nr_v else (nr_v - 1, nr_v)) for jj in ((j,) if j < nz_v else (nz_v - 1, nz_v))]
+            for ii, jj in pts:
+                if ii > 0:
+                    rows.append(i * NZ + j); cols.append(uid[ii, jj]); vals.append(1 / len(pts))
+    return sp.csr_matrix((vals, (rows, cols)), shape=(NR * NZ, (Nr - 1) * Nz))
+
+
+def penetration_closed(S, ws, Bw):
+    """A_z on the whole domain and phi on the vessel, solved together (same grid and conditions for A as penetration()):
+        (1/r)(r A')' - A/r^2 + A_zz + mu0 J_z = 0,   div J = 0 in the vessel,   J = sigma_hat . (i w_s A z - grad phi),
+    J_z on the grid nodes: its integral over the node's control volume / that volume."""
+    L, rhs, uid = penetration_matrix(0.0, Bw)
+    ops = closure_ops(S, ws, h)
+    f = ops["free"]
+    Pi = _A_to_elements(uid)
+    iv, jv = np.divmod(np.arange(nr_v * nz_v), nz_v)
+    on = iv > 0                                               # vessel nodes that are A unknowns (axis: A = 0)
+    Pv = sp.csr_matrix((np.ones(on.sum()), (np.flatnonzero(on), uid[iv[on], jv[on]])), shape=(iv.size, L.shape[0]))
+    wref = ws.max()                                           # phi = wref u: u has the units of A
+    Jz_p, Jz_a = ops["Pn"] @ ops["Jp"][2], ops["Pn"] @ ops["Ja"][2]
+    srow = sp.diags(np.ones(f.sum()) / (np.abs(ops["Kp"].diagonal()[f]) * h**2))           # phi rows ~ 1 / h^2
+    M = sp.bmat([[L + mu0 * Pv.T @ Jz_a @ Pi, mu0 * wref * Pv.T @ Jz_p[:, f]],
+                 [srow @ ops["Ka"][f] @ Pi, wref * srow @ ops["Kp"][f][:, f]]], format="csc")
+    sol = _csolve(M, np.r_[rhs, np.zeros(f.sum())])
+    Au = sol[:L.shape[0]]
+    Af = np.zeros((Nr, Nz), complex); Af[1:] = Au.reshape(Nr - 1, Nz)
+    phi = np.zeros(f.size, complex); phi[f] = wref * sol[L.shape[0]:]
+    return Af, Pi @ Au, phi, ops
+
+
+def rmf_closed(psi, sig, nu, ws, Bw, P):
+    """Idea 6C drive: a = torque / w_s and |A|^2 on the vessel nodes, plus the closed fields for the diagnostics.
+    Options in P: closure_bias 'psi' (default: b and |B| from psi) | 'z' (b = +-z, |B| from psi); closure_hall (True);
+    closure_coupled (True: A_z with the closed J_z | False: A_z of the open model, closed afterwards)."""
+    Br, Bz = bias_field(psi)
+    Bm = np.hypot(Br, Bz)
+    br, bz = (Br / Bm, Bz / Bm) if P.get("closure_bias", "psi") == "psi" else (0 * Bm, np.sign(Bz))
+    x = e * Bm / (me * nu)
+    S = conductivity_tensor(sig, x, br, bz, P.get("closure_hall", True))
+    wsc = np.maximum(ws, 1e-6 * ws.max())
+    if P.get("closure_coupled", True):
+        Af, Ae, phi, ops = penetration_closed(S, wsc, Bw)
+    else:
+        L, rhs, uid = penetration_matrix(sig * wsc, Bw)
+        Au = _csolve(L, rhs)
+        Af = np.zeros((Nr, Nz), complex); Af[1:] = Au.reshape(Nr - 1, Nz)
+        ops = closure_ops(S, wsc, h)
+        Ae = _A_to_elements(uid) @ Au
+        phi = closure_phi(ops, Ae)
+    fl = closure_fields(ops, Ae, phi, br, bz)
+    # torque per unit slip for the flux-surface balance w <a>/<a + b>. The closed torque is not local in the slip: it
+    # can be negative in pockets and stays finite where w_s -> 0, which lets <a + b> reach 0 (5 mTorr diverges). So
+    # a >= 0 and the slip is floored at 1 % of w in the division; 'dropped' is the share of torque this leaves out.
+    w = 2 * np.pi * P["f_rmf"]
+    a = np.maximum(fl["torque"], 0) / np.maximum(wsc, 0.01 * w)
+    dropped = 1 - np.sum(a * wsc * Vcv) / np.sum(np.abs(fl["torque"]) * Vcv)
+    return dict(a=a, dropped=dropped, A2=np.abs(Af[:nr_v, :nz_v]) ** 2, A=Af, A_el=Ae, phi=phi, x=x, br=br, bz=bz,
+                S=S, ops=ops, **fl)
