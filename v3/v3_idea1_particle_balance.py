@@ -11,23 +11,15 @@ Run from the repository root or from v3/:  python v3/v3_idea1_particle_balance.p
 """
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib.backends.backend_pdf import PdfPages
 import v3_core as c
 import v3_plots as vp
 
-v2 = c.load_v2()
-st = c.solve(c.IDEAS[1])
-print(c.summary(st, "idea 1"))
+v2, _, st = vp.solve_idea(1)
 
 # Density scan at fixed physics: current, trapped flux and power against the peak density.
 dens = np.geomspace(1e18, 3e20, 16)
-scan, start = [], None
-for nO in dens:
-    s = c.solve({**c.IDEAS[1], "n_O": nO}, start=start)
-    scan.append(s); start = s
-Ip = np.array([s["Ip"] for s in scan]); Phi = np.array([s["Phi"] for s in scan])
-Bz0 = np.array([s["Bz0"] for s in scan]); Te = np.array([s["Te"] for s in scan])
-Pl = np.array([s["P_loss"] for s in scan]); Pr = np.array([s["P_rmf"] for s in scan])
+scan = c.continuation([{**c.IDEAS[1], "n_O": nO} for nO in dens], [f"n_max {nO:.2e}" for nO in dens])
+Ip, Phi, Bz0, Te, Pl, Pr = (np.array([s[k] for s in scan]) for k in ("Ip", "Phi", "Bz0", "Te", "P_loss", "P_rmf"))
 we = np.array([s["we"].max() / s["w_rmf"] for s in scan])
 k = np.argmax(np.abs(Ip))
 print(f"max |Ip| = {abs(Ip[k]):.0f} A at n_max = {dens[k]:.2e}; max Phi_trap = {1e6 * Phi.max():.2f} uWb; min Bz(0,0) = {Bz0.min():.1f} G")
@@ -63,33 +55,30 @@ Results
   - Power: the ionisation needs P = {st['P_loss'] / 1e3:.1f} kW at this density, but the RMF at 5 G would deliver {st['P_rmf'] / 1e3:.1f} kW.
     The two disagree: B_w should be set by the power balance (idea 2). Both are far above the 0.6 kW available.
 """
+title = (f"v3 idea 1: wall sink + RMF ionisation source. B$_0$ = 17.9 G, Ar 50 mTorr, B$_\\omega$ = 5 G, "
+         f"n$_{{max}}$ = {st['n_O']:.3g} m$^{{-3}}$ (v2's), T$_e$ = {st['Te']:.2f} eV from the particle balance")
 
-out = c.HERE / "v3_idea1_particle_balance.pdf"
-with PdfPages(out) as pdf:
-    vp.text_page(pdf, "v3 idea 1", text)
-    title = (f"v3 idea 1: wall sink + RMF ionisation source. B$_0$ = 17.9 G, Ar 50 mTorr, B$_\\omega$ = 5 G, "
-             f"n$_{{max}}$ = {st['n_O']:.3g} m$^{{-3}}$ (v2's), T$_e$ = {st['Te']:.2f} eV from the particle balance")
-    vp.page1(pdf, st, v2, title, label="idea 1")
-    vp.page2(pdf, st, v2, "v3 idea 1", label="idea 1")
+with vp.idea_pdf(__file__, 1, text, title, st, v2) as pdf:
+    # page 3: density scan
     fig, ax = plt.subplots(2, 3, figsize=(14, 8.5), layout="constrained")
     ax[0, 0].loglog(dens, np.abs(Ip), "o-", color=vp.C_NEW); ax[0, 0].axhline(abs(v2["Ip"]), color=vp.C_V2, ls="--", label="v2")
-    ax[0, 0].set(xlabel="n$_{max}$ (m$^{-3}$)", ylabel="|I$_p$| (A)", title="Plasma current against the peak density")
+    ax[0, 0].set(ylabel="|I$_p$| (A)", title="Plasma current against the peak density")
     ax[0, 1].semilogx(dens, Bz0, "o-", color=vp.C_NEW); ax[0, 1].axhline(0, color="0.6")
     ax[0, 1].axhline(v2["Bz0"], color=vp.C_V2, ls="--", label="v2")
-    ax[0, 1].set(xlabel="n$_{max}$ (m$^{-3}$)", ylabel="B$_z$(0,0) (G)", title="Field at the centre (< 0: reversed)")
+    ax[0, 1].set(ylabel="B$_z$(0,0) (G)", title="Field at the centre (< 0: reversed)")
     ax[0, 2].semilogx(dens, 1e6 * Phi, "o-", color=vp.C_NEW); ax[0, 2].axhline(1e6 * v2["Phi"], color=vp.C_V2, ls="--", label="v2: 22 $\\mu$Wb")
-    ax[0, 2].set(xlabel="n$_{max}$ (m$^{-3}$)", ylabel="$\\Phi_{trap}$ ($\\mu$Wb)", title="Trapped flux (0: no reversal)")
+    ax[0, 2].set(ylabel="$\\Phi_{trap}$ ($\\mu$Wb)", title="Trapped flux (0: no reversal)")
     ax[1, 0].semilogx(dens, we, "o-", color=vp.C_NEW); ax[1, 0].axhline(v2["we"] / v2["w_rmf"], color=vp.C_V2, ls="--", label="v2")
-    ax[1, 0].set(xlabel="n$_{max}$ (m$^{-3}$)", ylabel="$\\omega_e/\\omega$", title="Electron rotation ($\\nu_{ei}$ grows with n)")
+    ax[1, 0].set(ylabel="$\\omega_e/\\omega$", title="Electron rotation ($\\nu_{ei}$ grows with n)")
     ax[1, 1].semilogx(dens, Te, "o-", color=vp.C_NEW)
-    ax[1, 1].set(xlabel="n$_{max}$ (m$^{-3}$)", ylabel="T$_e$ (eV)", title="T$_e$ from the particle balance")
+    ax[1, 1].set(ylabel="T$_e$ (eV)", title="T$_e$ from the particle balance")
     ax[1, 2].loglog(dens, Pl, "o-", color="#dc2626", label="needed by the ionisation")
     ax[1, 2].loglog(dens, Pr, "s-", color="#2563eb", label="absorbed from the RMF at 5 G")
     ax[1, 2].axhline(600, color="k", ls=":", label="0.6 kW available")
-    ax[1, 2].set(xlabel="n$_{max}$ (m$^{-3}$)", ylabel="W", title="Power balance (not imposed in idea 1)")
+    ax[1, 2].set(ylabel="W", title="Power balance (not imposed in idea 1)")
     for a in ax.flat:
+        a.set_xlabel("n$_{max}$ (m$^{-3}$)")
         a.grid(alpha=0.3, which="both"); a.axvline(c.BASE["n_O"], color="0.5", ls=":")
-        a.legend(frameon=False, fontsize=8) if a.get_legend_handles_labels()[0] else None
-    fig.suptitle("v3 idea 1: scan of the peak density at fixed physics. Dotted vertical line: v2's peak density, used on pages 1-2", fontsize=10)
-    pdf.savefig(fig); plt.close(fig)
-print("saved", out)
+        if a.get_legend_handles_labels()[0]:
+            a.legend(frameon=False, fontsize=8)
+    vp.save_page(pdf, fig, "v3 idea 1: scan of the peak density at fixed physics. Dotted vertical line: v2's peak density, used on pages 1-2")

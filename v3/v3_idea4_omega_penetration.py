@@ -11,23 +11,16 @@ then omega_e(psi) = omega <a>/<a + b> on each flux surface as in idea 3. B_w (va
 Run:  python v3/v3_idea4_omega_penetration.py   ->  v3/v3_idea4_omega_penetration.pdf
 """
 import numpy as np
-import matplotlib.pyplot as plt
-from matplotlib.backends.backend_pdf import PdfPages
 import v3_core as c
 import v3_plots as vp
 
-v2 = c.load_v2()
-prev = c.solve(c.IDEAS[3])
-st = c.solve(c.IDEAS[4])
-print(c.summary(prev, "idea 3")); print(c.summary(st, "idea 4"))
+v2, prev, st = vp.solve_idea(4)
 
-n_v = st["n"][:c.nr_v, :c.nz_v]
 sig_slip = st["sig"] * np.maximum(st["w_rmf"] - st["we"], 0)
 delta = np.sqrt(2 / (c.mu0 * np.maximum(sig_slip, 1e-30)))          # local skin depth at the slip frequency
-Bl = np.sqrt(st["A2"]) / np.where(c.Rvn > 0, c.Rvn, np.nan) / st["B_w"]; Bl[0] = Bl[1]
+Bl = vp.rmf_ratio(st)
 p_abs = st["a"] * (st["w_rmf"] - st["we"]) * st["w_rmf"]               # absorbed power density [W/m^3]
 frac_out = np.sum((p_abs * c.Vcv)[c.Rvn > 0.12]) / np.sum(p_abs * c.Vcv)
-r_of = lambda s_, p: c.r_vol(s_["psi"][:c.nr_v, :c.nz_v], p)     # volume-equivalent radius of a flux surface
 # same density and B_w as idea 4, but uniform RMF: how much does screening alone change the drive?
 unif = c.solve({**c.IDEAS[4], "rmf": "uniform", "power_balance": False, "B_w": st["B_w"]})
 print(c.summary(unif, "idea 4 without screening, same B_w"))
@@ -53,44 +46,32 @@ Results (idea 3 -> idea 4)
     absorb {unif['P_rmf'] / st['P_rmf']:.0f} times the power. Screening cuts the absorbed power and moves the drive to the edge.
   - Te {st['Te']:.2f} eV, share of grad p held by the neutrals {st['drag_frac']:.2f}.
 """
+title = (f"v3 idea 4: $\\omega_e(\\psi)$ from the penetrated RMF (skin effect at the slip). B$_0$ = 17.9 G, Ar 50 mTorr, "
+         f"n$_{{max}}$ = {st['n_O']:.3g} m$^{{-3}}$, T$_e$ = {st['Te']:.2f} eV, B$_\\omega$ (vacuum) = {1e4 * st['B_w']:.2f} G")
 
-out = c.HERE / "v3_idea4_omega_penetration.pdf"
-with PdfPages(out) as pdf:
-    vp.text_page(pdf, "v3 idea 4", text)
-    title = (f"v3 idea 4: $\\omega_e(\\psi)$ from the penetrated RMF (skin effect at the slip). B$_0$ = 17.9 G, Ar 50 mTorr, "
-             f"n$_{{max}}$ = {st['n_O']:.3g} m$^{{-3}}$, T$_e$ = {st['Te']:.2f} eV, B$_\\omega$ (vacuum) = {1e4 * st['B_w']:.2f} G")
-    vp.page1(pdf, st, v2, title, prev=prev, prev_label="idea 3", label="idea 4")
-    vp.page2(pdf, st, v2, "v3 idea 4", prev=prev, prev_label="idea 3", label="idea 4")
-    fig = plt.figure(figsize=(14, 8.5), layout="constrained")
-    gs = fig.add_gridspec(2, 3)
+with vp.idea_pdf(__file__, 4, text, title, st, v2, prev) as pdf:
+    fig, gs = vp.new_page(2, 3)
     ax = fig.add_subplot(gs[0, 0])
-    pc = vp.smooth_map(ax, Bl, "cividis", 0, 1)
-    ax.contour(vp.X, vp.Zf, vp.full(st["psi"]).T, levels=vp.OPEN_LEVELS[::2], colors="w", linewidths=0.4)
-    vp.frame(ax); ax.set(title="Local RMF amplitude / vacuum value", xlabel="r (cm)", ylabel="z (cm)"); fig.colorbar(pc, ax=ax, shrink=0.7)
-    ax = fig.add_subplot(gs[0, 1])
-    pc = vp.smooth_map(ax, np.log10(np.maximum(p_abs, p_abs.max() * 1e-4)), "inferno", np.log10(p_abs.max()) - 3, np.log10(p_abs.max()))
-    vp.frame(ax); ax.set(title="Absorbed RMF power density, log$_{10}$ (W/m$^3$)", xlabel="r (cm)"); fig.colorbar(pc, ax=ax, shrink=0.7)
+    vp.field_map(ax, Bl, "cividis", 0, 1, "Local RMF amplitude / vacuum value", psi=st["psi"], color="w")
+    ax.set_ylabel("z (cm)")
+    pmax = np.log10(p_abs.max())
+    vp.field_map(fig.add_subplot(gs[0, 1]), np.log10(np.maximum(p_abs, p_abs.max() * 1e-4)), "inferno", pmax - 3, pmax,
+                 "Absorbed RMF power density, log$_{10}$ (W/m$^3$)")
     ax = fig.add_subplot(gs[0, 2])
     ax.plot(100 * c.rv, Bl[:, 0], color=vp.C_NEW, label="|A|/(r B$_\\omega$), midplane")
     ax.plot(100 * c.rv, np.minimum(delta[:, 0] / c.Rv, 3), color="#dc2626", label="skin depth / R$_v$")
     ax.axhline(1, color="0.7", lw=0.7)
     ax.set(xlabel="r (cm), midplane", title="Screening of the RMF"); ax.legend(frameon=False); ax.grid(alpha=0.3)
+    lines = [(prev, "idea 3", dict(color=vp.C_PREV, ls="-.")), (st, "idea 4", dict(color=vp.C_NEW))]
     ax = fig.add_subplot(gs[1, 0])
-    for s_, lab, col, ls in ((prev, "idea 3 (uniform RMF)", vp.C_PREV, "-."), (st, "idea 4 (penetrated RMF)", vp.C_NEW, "-")):
-        ax.plot(100 * r_of(s_, s_["pc"]), s_["wc"] / s_["w_rmf"], color=col, ls=ls, marker=".", label=lab)
-    ax.axhline(v2["we"] / v2["w_rmf"], color=vp.C_V2, ls="--", label="v2")
-    ax.set(xlabel="volume-equivalent radius of the flux surface (cm)", ylabel="$\\omega_e/\\omega_{RMF}$", title="Electron rotation profile", yscale="log")
-    ax.legend(frameon=False); ax.grid(alpha=0.3, which="both")
+    vp.rotation_profile(ax, [(prev, "idea 3 (uniform RMF)", dict(color=vp.C_PREV, ls="-.", marker=".")),
+                             (st, "idea 4 (penetrated RMF)", dict(color=vp.C_NEW, marker=".")),
+                             (v2, "v2", dict(color=vp.C_V2, ls="--"))])
+    ax.legend(frameon=False)
     ax = fig.add_subplot(gs[1, 1])
-    for s_, lab, col, ls in ((prev, "idea 3", vp.C_PREV, "-."), (st, "idea 4", vp.C_NEW, "-"), (unif, "idea 4 without screening", "0.5", ":")):
-        ax.plot(100 * c.r, 1e-3 * s_["Jt"][:, 0], color=col, ls=ls, label=lab)
-    ax.set(xlabel="r (cm), midplane", ylabel="J$_\\theta$ (kA/m$^2$)", title="Current density, midplane", xlim=(0, 17)); ax.legend(frameon=False)
+    vp.midplane(ax, lines + [(unif, "idea 4 without screening", dict(color="0.5", ls=":"))], "Jt", xlim=(0, 17))
+    ax.legend(frameon=False)
     ax = fig.add_subplot(gs[1, 2])
-    for s_, lab, col, ls in ((prev, "idea 3", vp.C_PREV, "-."), (st, "idea 4", vp.C_NEW, "-")):
-        ax.plot(100 * c.r, 1e4 * s_["Bz"][:, 0], color=col, ls=ls, label=lab)
-    Bv = np.gradient(st["psi_vac"], c.h, axis=0)[:, 0] / np.where(c.r > 0, c.r, 1); Bv[0] = 2 * st["psi_vac"][1, 0] / c.h**2
-    ax.plot(100 * c.r, 1e4 * Bv, color=vp.C_VAC, ls="--", label="vacuum"); ax.axhline(0, color="0.7", lw=0.7)
-    ax.set(xlabel="r (cm), midplane", ylabel="B$_z$ (G)", title="Axial field, midplane"); ax.legend(frameon=False)
-    fig.suptitle("v3 idea 4: RMF screening by the plasma and its effect on the rotation and the current", fontsize=10)
-    pdf.savefig(fig); plt.close(fig)
-print("saved", out)
+    vp.midplane(ax, lines + [(vp.vacuum(st), "vacuum", dict(color=vp.C_VAC, ls="--"))], "Bz")
+    ax.axhline(0, color="0.7", lw=0.7); ax.legend(frameon=False)
+    vp.save_page(pdf, fig, "v3 idea 4: RMF screening by the plasma and its effect on the rotation and the current")

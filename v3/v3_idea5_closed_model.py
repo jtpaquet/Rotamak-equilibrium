@@ -9,7 +9,6 @@ Run:  python v3/v3_idea5_closed_model.py   ->  v3/v3_idea5_closed_model.pdf   (a
 """
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib.backends.backend_pdf import PdfPages
 import v3_core as c
 import v3_plots as vp
 
@@ -17,10 +16,7 @@ B_ANT, B_BDOT = 9.0 * 0.163, 1.64          # RMF amplitude in shot 4931: antenna
 DBZ_MEAS = 41.0                            # change of hs_y in shot 4931 [G]; part of it may be the probe's RMF pickup
 G_PER_A = 17.9 / 8.48                      # bias field at the centre per coil ampere
 
-v2 = c.load_v2()
-prev = c.solve(c.IDEAS[4])
-st = c.solve(c.IDEAS[5])
-print(c.summary(prev, "idea 4")); print(c.summary(st, "idea 5"))
+v2, prev, st = vp.solve_idea(5)
 
 
 def milroy(s):
@@ -33,27 +29,28 @@ def milroy(s):
 
 
 def row(s):
+    """The numbers plotted from a scan case (None if the case failed)."""
+    if s is None:
+        return None
     g, lam = milroy(s)
-    return dict(n=s["n_O"], Te=s["Te"], Bw=1e4 * s["B_w"], Ip=s["Ip"], Bz0=s["Bz0"], dBz=s["dBz_sensor"], Phi=1e6 * s["Phi"],
-                Rs=100 * s["Rs"], we_max=s["we"].max() / s["w_rmf"], gam=g, lam=lam, conv=s["converged"])
+    return dict(n=s["n_O"], Bw=1e4 * s["B_w"], Ip=s["Ip"], Bz0=s["Bz0"], dBz=s["dBz_sensor"], Rs=100 * s["Rs"],
+                gam=g, lam=lam, conv=s["converged"])
 
 
-# ---- scan 1: absorbed power x pressure
+def column(rows, key):
+    """One quantity along a scan, NaN where the case failed."""
+    return np.array([x[key] if x is not None else np.nan for x in rows])
+
+
+# ---- scan 1: absorbed power x pressure (continuation in power at each pressure)
 pressures, powers = (5, 10, 20, 50), np.logspace(2.5, 5, 11)
 scan = {}
 for p in pressures:
-    s_ = None
-    for P in powers:
-        try:
-            s_ = c.solve({**c.IDEAS[5], "p_mTorr": p, "P_in": P}, start=s_, maxit=800)
-            scan[p, P] = row(s_)
-        except Exception as ex:
-            print("failed", p, P, ex); s_ = None
-        print(p, f"{P:.0f}", {k: (round(v, 3) if isinstance(v, float) else v) for k, v in scan.get((p, P), {}).items()}, flush=True)
-get = lambda p, k: np.array([scan[p, P][k] if (p, P) in scan else np.nan for P in powers])
-cv = lambda p: np.array([scan.get((p, P), {}).get("conv", False) for P in powers])
+    states = c.continuation([{**c.IDEAS[5], "p_mTorr": p, "P_in": P} for P in powers],
+                            [f"{p} mTorr, {P:.0f} W" for P in powers], maxit=800)
+    scan[p] = [row(s) for s in states]
 # absorbed power that this model needs for the measured RMF amplitude (50 mTorr)
-lb = np.log(get(50, "Bw"))
+lb = np.log(column(scan[50], "Bw"))
 P_ant = np.exp(np.interp(np.log(B_ANT), lb, np.log(powers))); P_bdot = np.exp(np.interp(np.log(B_BDOT), lb, np.log(powers)))
 
 # ---- scan 2: bias field, at the Q-REX point and at a high-power, low-pressure point closer to reversal
@@ -61,26 +58,18 @@ B0s = np.array([30, 25, 21, 17.9, 15, 12, 10, 8, 6])
 points = {"600 W, 50 mTorr (Q-REX)": dict(P_in=600, p_mTorr=50), "60 kW, 5 mTorr": dict(P_in=6e4, p_mTorr=5)}
 bscan, profiles = {}, {}
 for lab, o in points.items():
-    s_ = None
-    for B0 in B0s:
-        try:
-            s_ = c.solve({**c.IDEAS[5], **o, "I_coil": B0 / G_PER_A}, start=s_, maxit=800)
-            bscan[lab, B0] = row(s_)
-            if B0 in (25, 17.9, 10, 6):
-                profiles[lab, B0] = (s_["Bz"][:, 0].copy(), s_["Jt"][:, 0].copy(), s_["psi"].copy())
-        except Exception as ex:
-            print("failed", lab, B0, ex); s_ = None
-        print(lab, B0, {k: (round(v, 3) if isinstance(v, float) else v) for k, v in bscan.get((lab, B0), {}).items()}, flush=True)
-bget = lambda lab, k: np.array([bscan[lab, B][k] if (lab, B) in bscan else np.nan for B in B0s])
+    states = c.continuation([{**c.IDEAS[5], **o, "I_coil": B0 / G_PER_A} for B0 in B0s],
+                            [f"{lab}, B0 = {B0} G" for B0 in B0s], maxit=800)
+    bscan[lab] = [row(s) for s in states]
+    profiles[lab] = {B0: s["Bz"][:, 0] for B0, s in zip(B0s, states) if s is not None}    # midplane Bz
 
 g0, l0 = milroy(st)
-lo = "60 kW, 5 mTorr"
-rev = [B for B in B0s if (lo, B) in bscan and bscan[lo, B]["Bz0"] < 0]
-p5 = get(5, "Bz0")
+p5 = column(scan[5], "Bz0")
 rev5 = (f"the field reverses above about {powers[np.argmax(p5 < 0)] / 1e3:.0f} kW" if np.any(p5 < 0) else
         f"the field still does not reverse at {powers[-1] / 1e3:.0f} kW (Bz(0,0) = {p5[-1]:.1f} G)")
-revB = (f"the field reverses for B0 <= {max(rev):.0f} G: a lower bias makes reversal easier" if rev else
-        f"Bz(0,0)/B0 falls from {bget(lo, 'Bz0')[0] / B0s[0]:.2f} at {B0s[0]:.0f} G to {bget(lo, 'Bz0')[-1] / B0s[-1]:.2f} at {B0s[-1]:.0f} G")
+b5 = column(bscan["60 kW, 5 mTorr"], "Bz0")
+revB = (f"the field reverses for B0 <= {B0s[b5 < 0].max():.0f} G: a lower bias makes reversal easier" if np.any(b5 < 0) else
+        f"Bz(0,0)/B0 falls from {b5[0] / B0s[0]:.2f} at {B0s[0]:.0f} G to {b5[-1] / B0s[-1]:.2f} at {B0s[-1]:.0f} G")
 text = f"""Idea 5: the closed model (ideas 1-4 with the density set by the absorbed RMF power)
 
 Model
@@ -101,7 +90,7 @@ Results at Q-REX conditions (600 W, 50 mTorr)
     plasma current: the RMF shots without gas should show it as probe pickup.
 
 Scans
-  - Power x pressure (page 4): at 50 mTorr even 100 kW gives Bz(0,0) = {get(50, 'Bz0')[-1]:.1f} G. Lower pressure helps (weaker friction, larger
+  - Power x pressure (page 4): at 50 mTorr even 100 kW gives Bz(0,0) = {column(scan[50], 'Bz0')[-1]:.1f} G. Lower pressure helps (weaker friction, larger
     gamma): at 5 mTorr {rev5}. The sensor change never reaches 41 G in this model.
   - Bias (page 5): at 600 W, 50 mTorr, Ip changes little with B0 (the current is set by the power and the friction, not by B0).
     At 60 kW, 5 mTorr {revB}.
@@ -109,26 +98,20 @@ Scans
 Limits: Te uniform; linear RMF (Q-REX is far below the nonlinear threshold); ions at the gas temperature with neutral drag only;
 no time-averaged RMF pressure; steady state over the 43% duty cycle; Lieberman rates for argon; 2D axisymmetric average of the n = 1 RMF.
 """
+title = (f"v3 idea 5: closed model at Q-REX conditions. B$_0$ = 17.9 G, Ar 50 mTorr, P$_{{in}}$ = 600 W -> "
+         f"n$_{{max}}$ = {st['n_O']:.2g} m$^{{-3}}$, T$_e$ = {st['Te']:.2f} eV, B$_\\omega$ = {1e4 * st['B_w']:.2f} G")
 
-out = c.HERE / "v3_idea5_closed_model.pdf"
-with PdfPages(out) as pdf:
-    vp.text_page(pdf, "v3 idea 5", text)
-    title = (f"v3 idea 5: closed model at Q-REX conditions. B$_0$ = 17.9 G, Ar 50 mTorr, P$_{{in}}$ = 600 W -> "
-             f"n$_{{max}}$ = {st['n_O']:.2g} m$^{{-3}}$, T$_e$ = {st['Te']:.2f} eV, B$_\\omega$ = {1e4 * st['B_w']:.2f} G")
-    vp.page1(pdf, st, v2, title, prev=prev, prev_label="idea 4", label="idea 5")
-    vp.page2(pdf, st, v2, "v3 idea 5", prev=prev, prev_label="idea 4", label="idea 5")
-
+with vp.idea_pdf(__file__, 5, text, title, st, v2, prev) as pdf:
     # page 4: power x pressure
     fig, axs = plt.subplots(2, 3, figsize=(14, 8.5), layout="constrained")
-    cols = dict(zip(pressures, ("#7c3aed", "#0891b2", "#16a34a", "#1f4e79")))
-    for p in pressures:
-        k = cv(p); col = cols[p]
+    for p, col in zip(pressures, ("#7c3aed", "#0891b2", "#16a34a", "#1f4e79")):
+        conv = np.array([x is not None and x["conv"] for x in scan[p]])
         for ax, key, f in ((axs[0, 0], "n", 1), (axs[0, 1], "Bw", 1), (axs[0, 2], "Ip", -1),
                            (axs[1, 0], "Bz0", 1), (axs[1, 1], "dBz", -1), (axs[1, 2], "gam", 1)):
-            y = f * get(p, key)
+            y = f * column(scan[p], key)
             ax.plot(powers, y, color=col, label=f"{p} mTorr")
-            ax.plot(powers[~k], y[~k], "o", mfc="w", color=col, ms=4)
-        axs[1, 2].plot(powers, get(p, "lam"), color=col, ls="--")
+            ax.plot(powers[~conv], y[~conv], "o", mfc="w", color=col, ms=4)
+        axs[1, 2].plot(powers, column(scan[p], "lam"), color=col, ls="--")
     axs[0, 1].axhspan(B_ANT, B_BDOT, color="#c2410c", alpha=0.25, label="shot 4931 (antenna to b-dot)")
     axs[1, 1].axhline(DBZ_MEAS, color="#c2410c", ls="--", label="hs_y change, shot 4931")
     axs[1, 0].axhline(0, color="0.5", lw=0.7)
@@ -142,33 +125,28 @@ with PdfPages(out) as pdf:
     axs[1, 1].set(yscale="log", ylabel="G", title="Drop of B$_z$ at the Hall sensor")
     axs[1, 2].set(yscale="log", title="Milroy: $\\gamma=\\omega_{ce}/\\nu_e$ (solid), $\\lambda=R/\\delta$ (dashed)")
     axs[0, 1].legend(frameon=False, fontsize=8); axs[1, 1].legend(frameon=False, fontsize=8)
-    fig.suptitle("v3 idea 5: scan of absorbed power and pressure, B$_0$ = 17.9 G. Dotted line: Q-REX (600 W). "
-                 "Hollow markers: not converged.", fontsize=10)
-    pdf.savefig(fig); plt.close(fig)
+    vp.save_page(pdf, fig, "v3 idea 5: scan of absorbed power and pressure, B$_0$ = 17.9 G. Dotted line: Q-REX (600 W). "
+                           "Hollow markers: not converged.")
 
     # page 5: bias scan
     fig, axs = plt.subplots(2, 3, figsize=(14, 8.5), layout="constrained")
-    pc_ = dict(zip(points, ("#1f4e79", "#7c3aed")))
-    for lab in points:
-        col = pc_[lab]
-        axs[0, 0].plot(B0s, -bget(lab, "Ip"), "o-", ms=3, color=col, label=lab)
-        axs[0, 1].plot(B0s, bget(lab, "Bz0") / B0s, "o-", ms=3, color=col, label=lab)
-        axs[0, 2].plot(B0s, bget(lab, "Rs"), "o-", ms=3, color=col, label=lab)
-        axs[1, 0].plot(B0s, bget(lab, "Bw"), "o-", ms=3, color=col, label=lab)
+    colors = dict(zip(points, ("#1f4e79", "#7c3aed")))
+    for lab, col in colors.items():
+        axs[0, 0].plot(B0s, -column(bscan[lab], "Ip"), "o-", ms=3, color=col, label=lab)
+        axs[0, 1].plot(B0s, column(bscan[lab], "Bz0") / B0s, "o-", ms=3, color=col, label=lab)
+        axs[0, 2].plot(B0s, column(bscan[lab], "Rs"), "o-", ms=3, color=col, label=lab)
+        axs[1, 0].plot(B0s, column(bscan[lab], "Bw"), "o-", ms=3, color=col, label=lab)
     axs[0, 0].set(yscale="log", ylabel="A", title="|I$_p$|")
     axs[0, 1].axhline(0, color="0.5", lw=0.7); axs[0, 1].set(ylabel="B$_z$(0,0)/B$_0$", title="Field at the centre / bias field")
-    axs[0, 2].set(ylabel="cm", title="Separatrix radius R$_s$ (if reversed)", ylim=(0, 17))
+    axs[0, 2].set(ylabel="cm", title="Separatrix radius R$_s$ (if reversed)", ylim=(0, 32)); axs[0, 2].axhline(100 * c.Rv, color="k", lw=0.6)
     axs[1, 0].set(yscale="log", ylabel="G", title="B$_\\omega$ needed (vacuum)")
     for ax in axs[0].tolist() + [axs[1, 0]]:
         ax.set_xlabel("bias field at the centre B$_0$ (G)"); ax.grid(alpha=0.3, which="both"); ax.axvline(17.9, color="0.6", ls=":")
     axs[0, 0].legend(frameon=False, fontsize=8)
-    for j, lab in enumerate(points):
-        ax = axs[1, 1 + j]
+    for ax, (lab, col) in zip(axs[1, 1:], colors.items()):
         for B0, ls in ((25, ":"), (17.9, "-"), (10, "--"), (6, "-.")):
-            if (lab, B0) in profiles:
-                ax.plot(100 * c.r, 1e4 * profiles[lab, B0][0], color=pc_[lab], ls=ls, label=f"B$_0$ = {B0} G")
+            if B0 in profiles[lab]:
+                ax.plot(100 * c.r, 1e4 * profiles[lab][B0], color=col, ls=ls, label=f"B$_0$ = {B0} G")
         ax.axhline(0, color="0.5", lw=0.7); ax.axvline(100 * c.Rv, color="k", lw=0.6)
         ax.set(xlabel="r (cm), midplane", ylabel="B$_z$ (G)", title=f"Midplane B$_z$, {lab}", xlim=(0, 31.5)); ax.legend(frameon=False, fontsize=8)
-    fig.suptitle("v3 idea 5: scan of the bias field (coil current) at two operating points", fontsize=10)
-    pdf.savefig(fig); plt.close(fig)
-print("saved", out)
+    vp.save_page(pdf, fig, "v3 idea 5: scan of the bias field (coil current) at two operating points")
