@@ -92,7 +92,7 @@ def main(ideas=None):
     out = c.HERE / "v3_summary.pdf"
     prev = None
     with PdfPages(out) as pdf:
-        for k in ideas or sorted(c.IDEAS):
+        for k in ideas or sorted(k for k in c.IDEAS if isinstance(k, int)):
             s = c.solve(c.IDEAS[k])
             print(c.summary(s, f"idea {k}"), flush=True)
             page(pdf, k, s, prev, v2)
