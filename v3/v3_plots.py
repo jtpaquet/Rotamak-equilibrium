@@ -51,6 +51,25 @@ def save_page(pdf, fig, title, fontsize=10):
     pdf.savefig(fig); plt.close(fig)
 
 
+def header(fig, title, lines, top=0.855):
+    """Page title, then one line each for the idea, how it is done and the result, above the panels (v3_overview)."""
+    if fig.get_layout_engine() is not None:
+        fig.get_layout_engine().set(rect=(0, 0, 1, top))
+    fig.text(0.012, 0.985, title, fontsize=14, weight="bold", va="top")
+    for j, (lab, txt) in enumerate(zip(("Idea", "How", "Result"), lines)):
+        fig.text(0.012, 0.945 - 0.031 * j, lab, fontsize=10.5, weight="bold", va="top", color=C_NEW)
+        fig.text(0.07, 0.945 - 0.031 * j, txt, fontsize=10.5, va="top")
+
+
+def finish(pdf, fig, title, head=None, fontsize=10):
+    """save_page, or with head = (title, (idea, how, result)) the page of v3_overview."""
+    if head:
+        header(fig, *head)
+        pdf.savefig(fig); plt.close(fig)
+    else:
+        save_page(pdf, fig, title, fontsize)
+
+
 def text_page(pdf, title, text):
     fig = plt.figure(figsize=(14, 8.5))
     fig.text(0.04, 0.95, title, fontsize=13, weight="bold", va="top")

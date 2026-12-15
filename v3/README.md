@@ -2,10 +2,11 @@
 
 An exploration of v3 in cumulative "ideas"; each one builds on the previous one. All ideas share `v3_core.py`
 (the solver, options in `IDEAS[k]`) and `v3_plots.py`. Every idea has its own script and PDF, with the vacuum state,
-the final state, a comparison with v2 and the idea's own plots. `v3_summary.pdf` has one page per idea.
+the final state, a comparison with v2 and the idea's own plots. `v3_summary.pdf` has one page per idea. `v3_overview.pdf` is the short version: v0, v1, v2, then one page per idea with the idea, the method and the result in one line each above its main plots.
 
 ```
 python v3/v3_summary.py                   # one page per idea (about 2 min; idea 8's page needs v3_idea8_scan.json)
+python v3/v3_overview.py                  # v0, v1, v2 + one line per idea (about 2 min; needs the idea 8 and 9 JSON files)
 python v3/v3_idea1_particle_balance.py    # each idea: its own PDF (idea 5 runs scans, about 10 min)
 python v3/v3_idea7_rmf_formation.py       # PDF + two videos (about 15 min, needs ffmpeg)
 python v3/v3_idea8_self_consistent.py     # PDF + v3_idea8_scan.json (about 30 min)

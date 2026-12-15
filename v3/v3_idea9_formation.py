@@ -195,10 +195,10 @@ def save_traces(cases):
                                   for k, cs in cases.items()}))
 
 
-def summary_page(pdf):
-    """One page for v3_summary, from the saved time traces."""
+def summary_page(pdf, head=None):
+    """One page for v3_summary, from the saved time traces (with head, v3_overview: the traces only)."""
     d = json.loads(TRACES.read_text())
-    fig, gs = vp.new_page(2, 3, width_ratios=[1, 1, 1.1])
+    fig, gs = vp.new_page(2, 2) if head else vp.new_page(2, 3, width_ratios=[1, 1, 1.1])
     for j, (key, lab, fac, sc) in enumerate((("n_O", "n$_{max}$ (m$^{-3}$)", 1, "log"), ("P_abs", "RMF power absorbed (W)", 1, "log"),
                                              ("Ip", "|I$_p$| (A)", -1, "log"), ("Bz0", "B$_z$(0,0) (G)", 1, "linear"))):
         ax = fig.add_subplot(gs[j // 2, j % 2])
@@ -210,6 +210,8 @@ def summary_page(pdf):
         ax.grid(alpha=0.3, which="both")
         if j == 0:
             ax.legend(frameon=False, fontsize=8)
+    if head:
+        return vp.finish(pdf, fig, "", head)
     ax = fig.add_subplot(gs[:, 2]); ax.axis("off")
     q, f = d["qrex"], d["frc"]
     tr = [t for t, b in zip(f["t"], f["Bz0"]) if b < 0]

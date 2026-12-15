@@ -192,28 +192,32 @@ def state_page(pdf, s, label):
     vp.save_page(pdf, fig, f"v3 idea 8: {label}, P = {s['P_abs'] / 1e3:.3g} kW absorbed, n$_{{max}}$ = {s['n_O']:.2g} m$^{{-3}}$")
 
 
-def summary_page(pdf, sc, fr, pressures=PRESSURES, Bws=BWS):
-    """One page for v3_summary: the scan, the threshold, and the conclusion."""
-    fig, gs = vp.new_page(1, 3, width_ratios=[1, 1, 0.9])
+def summary_page(pdf, sc, fr, pressures=PRESSURES, Bws=BWS, head=None):
+    """One page for v3_summary: the scan, the threshold, and the conclusion (with head, v3_overview: |Ip| instead)."""
+    fig, gs = vp.new_page(1, 3, width_ratios=[1, 1, 1] if head else [1, 1, 0.9])
     cols = dict(zip(pressures, ("#7c3aed", "#0891b2", "#16a34a", "#1f4e79")))
-    for j, (key, lab, f) in enumerate((("Bz0", "B$_z$(0,0) (G), steady", 1), ("P", "Absorbed RMF power (W)", 1))):
+    panels = (("Bz0", "B$_z$(0,0) (G), steady", 1), ("P", "Absorbed RMF power (W)", 1))
+    for j, (key, lab, f) in enumerate(panels + ((("Ip", "|I$_p$| (A)", -1),) if head else ())):
         ax = fig.add_subplot(gs[0, j])
         for p in pressures:
             ax.plot(Bws, [f * sc[p, B][key] for B in Bws], "o-", ms=3, color=cols[p], label=f"{p} mTorr")
-            if key == "Bz0":
-                ax.plot(Bws, [fr[p, B][key] for B in Bws], "--", lw=0.9, color=cols[p])
+            if key != "P":
+                ax.plot(Bws, [f * fr[p, B][key] for B in Bws], "--", lw=0.9, color=cols[p])
         ax.axvline(i7.B_ANT, color="#c2410c", lw=1.0)
         if key == "Bz0":
             ax.axhline(0, color="0.5", lw=0.7); ax.legend(frameon=False, fontsize=8)
         else:
-            ax.axhline(SUPPLY, color="#c2410c", ls=":", lw=1.2); ax.set_yscale("log")
+            ax.set_yscale("log")
+        if key == "P":
+            ax.axhline(SUPPLY, color="#c2410c", ls=":", lw=1.2)
         ax.set(xscale="log", xlabel="B$_\\omega$, vacuum (G)", title=lab)
         ax.set_xticks(Bws, [f"{b:.3g}" for b in Bws]); ax.xaxis.set_minor_formatter(NullFormatter())
         ax.grid(alpha=0.3, which="both"); antenna_axis(ax)
-    ax = fig.add_subplot(gs[0, 2]); ax.axis("off")
-    ax.text(0, 1, conclusion(sc, fr, pressures, Bws), va="top", ha="left", fontsize=8.5, transform=ax.transAxes, linespacing=1.35)
-    vp.save_page(pdf, fig, "v3 idea 8: density set by the absorbed RMF power (solid), against idea 7's frozen 600 W plasma (dashed)",
-                 fontsize=11)
+    if not head:
+        ax = fig.add_subplot(gs[0, 2]); ax.axis("off")
+        ax.text(0, 1, conclusion(sc, fr, pressures, Bws), va="top", ha="left", fontsize=8.5, transform=ax.transAxes, linespacing=1.35)
+    vp.finish(pdf, fig, "v3 idea 8: density set by the absorbed RMF power (solid), against idea 7's frozen 600 W plasma (dashed)",
+              head, fontsize=11)
 
 
 def conclusion(sc, fr, pressures=PRESSURES, Bws=BWS):

@@ -73,19 +73,24 @@ def notes(k, s, p):
     return new, res + common
 
 
-def page(pdf, k, s, p, v2):
+def page(pdf, k, s, p, v2, head=None):
+    """One page for idea k; with head (v3_overview) the notes are replaced by the current profile."""
     fig, gs = vp.new_page(2, 4, height_ratios=[1.5, 1], width_ratios=[1, 1, 1, 1.3])
     vp.flux_maps(fig, gs, [
         ("Vacuum (coils only)", s["psi_vac"], None),
         (f"Idea {k}: I$_p$ = {s['Ip']:.0f} A, n$_{{max}}$ = {s['n_O']:.2g} m$^{{-3}}$", s["psi"], s["n"]),
         (f"v2: I$_p$ = {v2['Ip']:.0f} A, n$_{{max}}$ = {v2['n_O']:.2g} m$^{{-3}}$", v2["psi"], v2["n"])], 0.7)
-    new, res = notes(k, s, p)
-    ax = fig.add_subplot(gs[0, 3]); ax.axis("off")
-    wrap = lambda ls: "\n".join(textwrap.fill(l, 60, initial_indent="- ", subsequent_indent="  ") for l in ls)
-    txt = "What changed\n" + wrap([" ".join(new)]) + "\n\nResult\n" + wrap(res)
-    ax.text(0, 1, txt, va="top", ha="left", fontsize=8.5, transform=ax.transAxes, linespacing=1.35)
-
     lines = vp.compared(s, v2, p, f"idea {k}", f"idea {k - 1}")
+    ax = fig.add_subplot(gs[0, 3])
+    if head:
+        vp.midplane(ax, lines, "Jt", xlim=(0, 17)); ax.axhline(0, color="0.75", lw=0.7)
+    else:
+        new, res = notes(k, s, p)
+        ax.axis("off")
+        wrap = lambda ls: "\n".join(textwrap.fill(l, 60, initial_indent="- ", subsequent_indent="  ") for l in ls)
+        txt = "What changed\n" + wrap([" ".join(new)]) + "\n\nResult\n" + wrap(res)
+        ax.text(0, 1, txt, va="top", ha="left", fontsize=8.5, transform=ax.transAxes, linespacing=1.35)
+
     ax = fig.add_subplot(gs[1, 0])
     vp.midplane(ax, [(vp.vacuum(s), "vacuum", dict(ls="--", color=vp.C_VAC))] + lines, "Bz")
     ax.axhline(0, color="0.75", lw=0.7); ax.axvline(100 * c.Rv, color="k", ls=":", lw=0.8)
@@ -96,7 +101,7 @@ def page(pdf, k, s, p, v2):
     vp.rotation_profile(fig.add_subplot(gs[1, 2]), lines, title="Electron rotation")
     keep = ("Te", "n_max", "B_w", "w_e", "Ip", "Phi", "Bz(0,0)", "dBz", "P absorbed", "share of grad p")
     vp.state_table(fig.add_subplot(gs[1, 3]), lines[::-1], keep, lw=0.4)
-    vp.save_page(pdf, fig, f"v3 idea {k}: {NAMES.get(k, '')}. B$_0$ = 17.9 G, Ar {s['P']['p_mTorr']:.0f} mTorr", fontsize=11)
+    vp.finish(pdf, fig, f"v3 idea {k}: {NAMES.get(k, '')}. B$_0$ = 17.9 G, Ar {s['P']['p_mTorr']:.0f} mTorr", head, fontsize=11)
 
 
 def main(ideas=None):
