@@ -25,6 +25,9 @@ Options (see IDEAS below), each idea adds to the previous one:
                 'phi'        fixed trapped flux Phi_trap (as v2). Has no solution once Te comes from the particle
                              balance (~1.6 eV): e-i friction then caps the current below the 22 uWb of v2
                 'power'      fixed absorbed RMF power P_in: n_O is an output too
+    energy      'uniform'    one Te from the particle balance (ideas 1-5)
+                'psi'        Te(psi) from the electron energy balance on each flux surface, its level from the particle
+                             balance (idea 6A candidate, see the section 'idea 6A' below)
 """
 import contextlib, io, runpy, tempfile
 from collections import defaultdict
@@ -51,12 +54,14 @@ BASE = dict(
     P_in=600.0,                   # absorbed RMF power [W] for norm = 'power'
     K0_mob=1.53e-4,               # reduced mobility of Ar+ in Ar [m^2/(V s)], low field (Ellis et al. 1976)
     norm="nO", collisions="v2", wall="dirichlet", power_balance=False, omega="const", rmf="uniform",
+    energy="uniform",
 )
 IDEAS = {1: dict(BASE)}
 IDEAS[2] = {**IDEAS[1], "collisions": "lieberman", "wall": "bohm", "power_balance": True}
 IDEAS[3] = {**IDEAS[2], "omega": "psi"}
 IDEAS[4] = {**IDEAS[3], "rmf": "penetration"}
 IDEAS[5] = {**IDEAS[4], "norm": "power"}
+IDEAS["6A"] = {**IDEAS[5], "energy": "psi"}      # candidate for idea 6: electron energy balance, Te(psi)
 
 # ---------------------------------------------------------------- geometry, grid, coils (as v2)
 Rv, Zv = 0.1575, 0.2377
@@ -277,6 +282,213 @@ def potential(psi_v, pc, wc, T):
     return np.interp(psi_v, pf, Uf), np.interp(psi_v, pc, wc)
 
 
+# ---------------------------------------------------------------- idea 6A: electron energy balance, Te(psi)
+# Te is a flux function (conduction along B is faster than across it: chi_par / chi_perp = 1 + x_e^2 ~ 10-17), given
+# on NB_E surfaces psi_j at fractions (j + 1/2) / NB_E of the particle content and piecewise linear in psi between
+# them (hat functions phi_j, constant beyond the first and last surface). Galerkin form of the flux-surface-averaged energy balance, per surface j:
+#     H_j = C_j(T) + W_j(T) + sum_l (K_jl + V_jl) T_l
+#     H_j = int phi_j a (w - w_e) w dV                                       RMF power absorbed (all of it heats electrons)
+#     C_j = e int phi_j n n_n eps_c(Te) dV,  eps_c = K_iz E_c                ionisation, excitation and elastic losses
+#     W_j = e (2 + 5.2) sum_wall phi_j Te Gamma_wall dA                      energy carried to the wall (as in E_T)
+#     K_jl = e int n chi_perp |grad psi|^2 phi_j' phi_l' dV,  chi_perp = (Te / (m_e nu_e)) / (1 + x_e^2)
+#     V_jl: enthalpy convected across the surfaces, (5/2) e Te Gamma_psi (upwind), Gamma_psi = particles born inside
+#           the surface minus those lost to the wall inside it (lagged: from the eigenproblem of the step)
+# Everything except H is proportional to n_O, so Te(psi) depends only on y = P_heat / n_O (energy per particle, W m^3).
+# y is the level: it is set so that the particle balance with nu_iz(x) = n_n K_iz(Te(psi(x))) has eigenvalue 1 (from
+# the Rayleigh quotient of the current eigenvector). Then n_O = P_in / y (norm 'power') or P_heat = y n_O (B_w).
+# The drift-diffusion keeps its form with D = mu_i T(psi) and U = Int omega_e / T dpsi + ln T (grad p includes n grad T).
+NB_E = 40
+G_WALL = 2.0 + 5.2                 # electron (2 Te) and ion (5.2 Te, sheath and presheath) energy per particle at the wall
+
+
+def dK_rate(K, Te, b, c):
+    """dK/dTe for K = A Te^b exp(-c / Te)."""
+    return K * (b / Te + c / Te**2)
+
+
+def eps_c(Te):
+    """Collisional energy loss rate coefficient K_iz E_c [eV m^3/s] and its derivative in Te."""
+    ki, kx, kl = K_iz(Te), K_ex(Te), K_el(Te)
+    lt = np.log(Te)
+    dkl = kl * (1.609 + 0.1236 * lt - 0.3513 * lt**2) / Te
+    el = 3 * me / M_Ar
+    f = 15.76 * ki + 12.14 * kx + el * Te * kl
+    df = 15.76 * dK_rate(ki, Te, 0.59, 17.44) + 12.14 * dK_rate(kx, Te, 0.33, 12.78) + el * (kl + Te * dkl)
+    return f, df
+
+
+def te_grid(psi_v, s, nb=NB_E):
+    """Surfaces psi_j at fractions (j + 1/2) / nb of the particle content int n dV (n shape s), and for each vessel node
+    its interval j and weight t (hat functions, Te constant beyond the first and last surface). Every hat then holds
+    ~1/nb of the electrons; a nearly empty edge layer (strong confinement at low pressure) joins the last one."""
+    ps = psi_v.ravel(); o = np.argsort(ps); V = (s * Vcv).ravel()[o]
+    cv = (np.cumsum(V) - V / 2) / V.sum()
+    pj = np.interp((np.arange(nb) + 0.5) / nb, cv, ps[o])
+    jj = np.clip(np.searchsorted(pj, psi_v, side="right") - 1, 0, nb - 2)
+    t = np.clip((psi_v - pj[jj]) / (pj[jj + 1] - pj[jj]), 0, 1)
+    inside = (psi_v > pj[0]) & (psi_v < pj[-1])
+    Vo = Vcv.ravel()[o]
+    rvol = Rv * np.sqrt(np.interp(pj, ps[o], (np.cumsum(Vo) - Vo / 2) / Vo.sum()))      # volume-equivalent radius
+    return dict(pj=pj, jj=jj, t=t, nb=nb, inside=inside, rvol=rvol)
+
+
+def te_nodes(eg, Tq):
+    return (1 - eg["t"]) * Tq[eg["jj"]] + eg["t"] * Tq[eg["jj"] + 1]
+
+
+def _hat_sum(eg, f):
+    """int phi_j f over the vessel nodes (f already multiplied by the volume)."""
+    return (np.bincount(eg["jj"].ravel(), ((1 - eg["t"]) * f).ravel(), eg["nb"])
+            + np.bincount(eg["jj"].ravel() + 1, (eg["t"] * f).ravel(), eg["nb"]))
+
+
+def _hat_mat(eg, f, grad=False):
+    """sum_nodes f phi_j phi_l (grad=False) or f phi_j' phi_l' (grad=True, f already times |grad psi|^2), nb x nb."""
+    nb, j, t = eg["nb"], eg["jj"].ravel(), eg["t"].ravel()
+    f = f.ravel()
+    if grad:
+        dp = np.diff(eg["pj"])[j]
+        f = np.where(eg["inside"].ravel(), f, 0.0) / dp**2
+        w = [f, -f, -f, f]
+    else:
+        w = [f * (1 - t)**2, f * (1 - t) * t, f * t * (1 - t), f * t**2]
+    ij = [(j, j), (j, j + 1), (j + 1, j), (j + 1, j + 1)]
+    return sum(np.bincount(a * nb + b, ww, nb * nb) for (a, b), ww in zip(ij, w)).reshape(nb, nb)
+
+
+def potential_T(psi_v, pc, wc, eg, Tq, Ti):
+    """U = Int omega_e / T dpsi + ln T on the vessel nodes, T(psi) = Te(psi) + Ti."""
+    pf = np.linspace(psi_v.min(), psi_v.max(), 2000)
+    wf = np.interp(pf, pc, wc)
+    Tf = np.interp(pf, eg["pj"], Tq) + Ti
+    g = wf / Tf
+    Uf = np.concatenate([[0], np.cumsum(0.5 * (g[1:] + g[:-1]) * np.diff(pf))]) + np.log(Tf)
+    return np.interp(psi_v, pf, Uf), np.interp(psi_v, pc, wc)
+
+
+def particle_eigen_T(U, D, nu_w, uB, wall):
+    """particle_eigen with D(x), u_B(x) and the ionisation rate nu_w(x) in the source: -div(D e^-U grad g) = lam nu_w e^-U g.
+    lam = 1 when ionisation balances the wall loss. Returns lam, n shape (max 1), g (same scale), wall fluxes (per unit n_max;
+    'node': flux per vessel node, both halves)."""
+    U = U - U.min()
+    rows, cols, vals = [], [], []
+    diag = np.zeros((nr_v, nz_v))
+    c = 0.5 * (D[:-1] + D[1:]) * _face_coef(U[:-1], U[1:]) * ((rv[:-1] + h / 2)[:, None] * dz_cv[None, :]) / h
+    rows += [pid[:-1].ravel(), pid[1:].ravel()]; cols += [pid[1:].ravel(), pid[:-1].ravel()]; vals += [-c.ravel(), -c.ravel()]
+    diag[:-1] += c; diag[1:] += c
+    c = 0.5 * (D[:, :-1] + D[:, 1:]) * _face_coef(U[:, :-1], U[:, 1:]) * A_ax[:, None] / h
+    rows += [pid[:, :-1].ravel(), pid[:, 1:].ravel()]; cols += [pid[:, 1:].ravel(), pid[:, :-1].ravel()]; vals += [-c.ravel(), -c.ravel()]
+    diag[:, :-1] += c; diag[:, 1:] += c
+    gw = lambda d, Dw, ub: 1.0 / (d / Dw + (0.0 if wall == "dirichlet" else 1.0 / ub))
+    cw_r = gw(d_rw, D[-1, :], uB[-1, :]) * np.exp(-U[-1, :]) * Rv * dz_cv
+    cw_z = gw(d_zw, D[:, -1], uB[:, -1]) * np.exp(-U[:, -1]) * A_ax
+    diag[-1, :] += cw_r; diag[:, -1] += cw_z
+    rows.append(pid.ravel()); cols.append(pid.ravel()); vals.append(diag.ravel())
+    A = sp.csc_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(pid.size,) * 2)
+    Bm = sp.diags((Vcv * np.exp(-U) * nu_w).ravel()).tocsc()
+    lam, vec = eigsh(A, k=1, M=Bm, sigma=0, which="LM")
+    g = np.abs(vec[:, 0]).reshape(nr_v, nz_v)
+    n = np.exp(-U) * g
+    s = n.max()
+    n, g = n / s, g / s
+    node = np.zeros((nr_v, nz_v))
+    node[-1, :] += 4 * np.pi * cw_r * g[-1, :]; node[:, -1] += 4 * np.pi * cw_z * g[:, -1]
+    flux = dict(side=4 * np.pi * np.sum(cw_r * g[-1, :]), ends=4 * np.pi * np.sum(cw_z * g[:, -1]), node=node)
+    return float(lam[0]), n, g, flux
+
+
+def chi_perp(psi, Tx, nu):
+    """chi_perp [m^2/s] = (Te / (m_e nu_e)) / (1 + x_e^2), x_e = omega_ce / nu_e with the poloidal field; also |grad psi|^2, x_e."""
+    gr, gz = [a[:nr_v, :nz_v] for a in np.gradient(psi, h)]
+    gr[0], gz[:, 0] = 0.0, 0.0                                   # axis and midplane (symmetry)
+    g2 = gr**2 + gz**2
+    B = np.where(Rvn > 0, np.sqrt(g2) / np.where(Rvn > 0, Rvn, 1), 2 * psi[1, :nz_v] / h**2)
+    xe = e * np.abs(B) / (me * nu)
+    chi_par = Tx * e / (me * nu)
+    return chi_par / (1 + xe**2), g2, xe, chi_par
+
+
+TE_MIN = 0.1                       # floor of Te(psi) [eV]: reached only on outermost surfaces of negligible density
+
+
+def energy_profile(eg, y0, Tq0, heat, mloss, wloss, Kmat, q, target):
+    """Te on the surfaces psi_j and the level y = P_heat / n_O: energy balance  y h = C(T) + W(T) + K T  (per unit n_O,
+    projected Newton with the floor TE_MIN, each component's step limited to 30 %) and particle balance
+    sum q K_iz(Te) = target  (brentq on log y; monotonic in y)."""
+    def solve_T(y):                                  # always from Tq0, so that Gp(y) is a deterministic function
+        Tq = np.array(Tq0, float)
+        for _ in range(200):
+            Tx = te_nodes(eg, Tq)
+            f, df = eps_c(Tx)
+            F = y * heat - _hat_sum(eg, mloss * f + wloss * Tx) - Kmat @ Tq
+            pin = (Tq <= TE_MIN) & (F < 0)
+            if np.max(np.abs(F[~pin])) < 1e-13 * y:    # round-off level
+                break
+            Jm = _hat_mat(eg, mloss * df + wloss) + Kmat
+            Jm[pin], F[pin] = 0.0, 0.0
+            Jm[pin, pin] = 1.0
+            dT = np.clip(np.linalg.solve(Jm, F), -0.3 * Tq, 0.3 * Tq)
+            Tq = np.clip(Tq + dT, TE_MIN, 300.0)
+        else:
+            raise RuntimeError("energy balance: Newton did not converge")
+        return Tq
+
+    Gp = lambda ly: np.log(np.sum(q * K_iz(te_nodes(eg, solve_T(np.exp(ly)))))) - np.log(target)
+    lo = hi = np.log(y0)
+    glo = ghi = Gp(lo)
+    for _ in range(100):
+        if glo <= 0:
+            break
+        hi, ghi = lo, glo
+        lo -= 0.3; glo = Gp(lo)
+    for _ in range(100):
+        if ghi >= 0:
+            break
+        lo, glo = hi, ghi
+        hi += 0.3; ghi = Gp(hi)
+    if glo > 0 or ghi < 0:
+        raise RuntimeError("energy balance: no level y found")
+    ly = brentq(Gp, lo, hi, xtol=1e-14, rtol=1e-14) if lo < hi else lo
+    y = np.exp(ly)
+    return solve_T(y), y
+
+
+def energy_step(P, psi, eg, Tq, U, nu, a, we, w_rmf, n_n, mu_i, y0):
+    """One Picard step of idea 6A: particle eigenproblem with Te(psi), then the energy balance for the new Te(psi) and y."""
+    Tx = te_nodes(eg, Tq)
+    nu_w = n_n * K_iz(Tx)
+    lam, s, g, flux = particle_eigen_T(U, mu_i * (Tx + P["Ti_eV"]), nu_w, np.sqrt(Tx * e / M_Ar), P["wall"])
+    p_abs = a * (w_rmf - we) * w_rmf * Vcv
+    heat = _hat_sum(eg, p_abs) / p_abs.sum()                      # shape of the heating, sum 1
+    chi, g2, xe, chi_par = chi_perp(psi, Tx, nu)
+    Kmat = _hat_mat(eg, 4 * np.pi * e * s * chi * g2 * Vcv, grad=True)
+    # convection: particle flow across the surface between hats j and j+1 (eigen relation: sum S = sum wall exactly)
+    S_j = _hat_sum(eg, 4 * np.pi * lam * nu_w * s * Vcv)
+    Gpsi = np.cumsum(S_j - _hat_sum(eg, flux["node"]))[:-1]
+    Fc = 2.5 * e * Gpsi
+    Vmat = np.zeros_like(Kmat)
+    jf = np.arange(eg["nb"] - 1); up = np.where(Fc >= 0, jf, jf + 1)
+    np.add.at(Vmat, (jf, up), Fc); np.add.at(Vmat, (jf + 1, up), -Fc)
+    Kmat = Kmat + Vmat
+    mloss = 4 * np.pi * e * n_n * s * Vcv
+    wloss = e * G_WALL * flux["node"]
+    q = s * g * Vcv                                                # Rayleigh quotient weights (n g)
+    target = lam * np.sum(q * K_iz(Tx))
+    Tq_new, y = energy_profile(eg, y0, Tq, heat, mloss, wloss, Kmat, q, target)
+    Tn = te_nodes(eg, Tq_new)
+    Kc = Kmat - Vmat
+    out = dict(lam=lam, y=y, heat=heat, Tq=Tq_new, coll=_hat_sum(eg, mloss * eps_c(Tn)[0]),
+               wall=_hat_sum(eg, wloss * Tn), cond=Kc @ Tq_new, conv=Vmat @ Tq_new, chi=chi, chi_par=chi_par, xe=xe,
+               hat_vol=_hat_sum(eg, 4 * np.pi * Vcv), Gpsi=Gpsi,
+               Q_cond=np.diff(Tq_new) * np.diag(Kc, 1), Q_conv=Fc * Tq_new[up])   # flows outward across the surfaces [W / n_O]
+    return s, flux, out
+
+
+def Te_eff(Tx, s, n_n):
+    """Uniform Te with the same volume ionisation rate per particle (comparable to the Te of ideas 1-5)."""
+    return Te_from_nu(n_n * np.sum(s * K_iz(Tx) * Vcv) / np.sum(s * Vcv), n_n)
+
+
 # ---------------------------------------------------------------- the solver
 def n_O_for_flux(psi_vac, psi1, psi_O, guess):
     """Peak density at which the trapped flux reaches psi_O (norm = 'phi'), psi = psi_vac + n_O psi1."""
@@ -302,16 +514,35 @@ def solve(opts, start=None, maxit=4000, tol=1e-8):
     else:
         psi, Te, Bw, nO, we, s = (start[k] for k in ("psi", "Te", "B_w", "n_O", "we", "s"))
     hist, wc = defaultdict(list), None
+    # >>> idea 6A: Te on the surfaces psi_j (Tq) and the level y6 = P_heat / n_O. Without a Te(psi) start, continue from
+    # the uniform-Te solution (from the cold start the Picard iteration falls into a 2-cycle)
+    E6 = P["energy"] == "psi"
+    if E6:
+        its0 = 0
+        if start is None or "Tq" not in start:
+            start = solve({**opts, "energy": "uniform"}, start=start, maxit=maxit, tol=1e-5)
+            psi, Te, Bw, nO, we, s = (start[k] for k in ("psi", "Te", "B_w", "n_O", "we", "s"))
+            its0 = start["its"]
+        Tq = np.array(start["Tq"]) if "Tq" in start else np.full(NB_E, Te)
+        y6 = P_target = e6 = None
+    # <<< idea 6A
     for it in range(maxit):
         T = Te + P["Ti_eV"]
         psi_v, n_v = psi[:nr_v, :nz_v], nO * s
+        Tl = Te                                          # temperature of the collisions
+        if E6:                                           # idea 6A: Te(psi) on the vessel nodes
+            eg = te_grid(psi_v, s)
+            Tl = te_nodes(eg, Tq)
         # 1. collisions and RMF: drive per unit slip a, friction per unit omega_e b
-        nu_en, nu_ei, sig, A2, a = rmf_drive(P, Te, n_v, we, Bw, n_n, w_rmf)
+        nu_en, nu_ei, sig, A2, a = rmf_drive(P, Tl, n_v, we, Bw, n_n, w_rmf)
         b = me * n_v * (nu_en + nu_ei) * Rvn**2
         # 2. power balance: B_w such that the absorbed RMF power pays for the ionisation losses (half step, a ~ B_w^2)
         dB = 0.0
         if P["power_balance"]:
-            fac = np.sqrt(ionisation_power(Te, n_n, n_v) / rmf_power(a, we, w_rmf))
+            P_loss = ionisation_power(Te, n_n, n_v)
+            if E6 and P_target is not None:              # idea 6A: total loss of the energy balance
+                P_loss = P_target
+            fac = np.sqrt(P_loss / rmf_power(a, we, w_rmf))
             dB = abs(fac - 1)
             Bw *= fac**0.5
             a = a * fac
@@ -322,14 +553,26 @@ def solve(opts, start=None, maxit=4000, tol=1e-8):
         else:
             pc, wc_new = omega_of_psi(psi_v, a, b, w_rmf)
         wc = wc_new if wc is None else 0.5 * wc + 0.5 * wc_new
-        U, we_new = potential(psi_v, pc, wc, T)
+        if E6:                                           # idea 6A: U = Int omega_e / T dpsi + ln T
+            U, we_new = potential_T(psi_v, pc, wc, eg, Tq, P["Ti_eV"])
+        else:
+            U, we_new = potential(psi_v, pc, wc, T)
         dwe = np.abs(we_new - we).max() / np.abs(we_new).max()
         we = we_new
         # 4. particle balance: shape of n, and Te from the ionisation frequency it needs
-        nu_iz, s, wall_split = particle_eigen(U, mu_i * T, P["wall"], np.sqrt(Te * e / M_Ar))
-        Te_new = Te_from_nu(nu_iz, n_n)
-        dTe = abs(Te_new - Te) / Te
-        Te = 0.5 * Te + 0.5 * Te_new
+        if E6:                                           # >>> idea 6A: particle balance with Te(psi), energy balance
+            if y6 is None:
+                y6 = ionisation_power(Te, n_n, s)
+            s, flux, e6 = energy_step(P, psi, eg, Tq, U, nu_en + nu_ei, a, we, w_rmf, n_n, mu_i, y6)
+            y6, wall_split = e6["y"], flux["ends"] / (flux["ends"] + flux["side"])
+            dTe = np.max(np.abs(e6["Tq"] - Tq) / Tq)
+            Tq = 0.5 * Tq + 0.5 * e6["Tq"]
+            Te = Te_eff(te_nodes(eg, Tq), s, n_n)
+        else:                                            # <<< idea 6A
+            nu_iz, s, wall_split = particle_eigen(U, mu_i * T, P["wall"], np.sqrt(Te * e / M_Ar))
+            Te_new = Te_from_nu(nu_iz, n_n)
+            dTe = abs(Te_new - Te) / Te
+            Te = 0.5 * Te + 0.5 * Te_new
         # 5. amplitude n_O (fixed, from the trapped flux or from the power) and GS
         Jshape = on_grid(-e * we * s * Rvn)                  # J_theta per unit n_O
         psi1 = gs_solve(Jshape[cell])
@@ -338,7 +581,9 @@ def solve(opts, start=None, maxit=4000, tol=1e-8):
         elif P["norm"] == "phi":
             nO = n_O_for_flux(pe, psi1, -P["Phi_trap"] / (2 * np.pi), nO)
         else:
-            nO = P["P_in"] / ionisation_power(Te, n_n, s)
+            nO = P["P_in"] / (y6 if E6 else ionisation_power(Te, n_n, s))      # idea 6A: y6 = losses per unit n_O
+        if E6:
+            P_target = y6 * nO
         psi_new = pe + nO * psi1
         err = np.abs(psi_new - psi).max() / np.abs(psi_new).max()
         psi = 0.7 * psi + 0.3 * psi_new
@@ -349,6 +594,9 @@ def solve(opts, start=None, maxit=4000, tol=1e-8):
             break
     st = dict(P=P, psi=psi, psi_vac=pe, Te=Te, B_w=Bw, n_O=nO, s=s, we=we, pc=pc, wc=wc, U=U, its=it + 1, hist=hist,
               wall_split=wall_split, n_n=n_n, mu_i=mu_i, w_rmf=w_rmf, converged=it + 1 < maxit)
+    if E6:                                               # idea 6A
+        eg = te_grid(psi[:nr_v, :nz_v], s)
+        st.update(Tq=Tq, eg=eg, Te_x=te_nodes(eg, Tq), e6=e6, y6=y6, its_uniform=its0)
     return diagnostics(st)
 
 
@@ -370,7 +618,9 @@ def diagnostics(st):
     P, w_rmf, n_n, we = st["P"], st["w_rmf"], st["n_n"], st["we"]
     Te, T = st["Te"], st["Te"] + P["Ti_eV"]
     n_v = st["n_O"] * st["s"]
-    nu_en, nu_ei, sig, A2, a = rmf_drive(P, Te, n_v, we, st["B_w"], n_n, w_rmf)
+    if "Te_x" in st:                                     # idea 6A: Te(psi) on the vessel nodes
+        T = st["Te_x"] + P["Ti_eV"]
+    nu_en, nu_ei, sig, A2, a = rmf_drive(P, st.get("Te_x", Te), n_v, we, st["B_w"], n_n, w_rmf)
     nu_iz = n_n * K_iz(Te)
     # drag fraction: |J x B - grad p| / |grad p| with J x B = -e n w_e grad psi, p = n T
     gpr, gpz = np.gradient(n_v * T * e, h)
@@ -387,11 +637,19 @@ def diagnostics(st):
               P_loss=ionisation_power(Te, n_n, n_v), P_rmf=rmf_power(a, we, w_rmf), E_T=E_T(Te), D=D,
               Gamma=(-D * (gnr + n_v * gUr), -D * (gnz + n_v * gUz)), force_mid=dict(JxB=jbr[:, 0], gradp=gpr[:, 0]),
               drag_map=drag / np.maximum(gp, 1e-30 * gp.max()), drag_frac=np.sum(drag * Vcv) / np.sum(gp * Vcv))
+    if "Te_x" in st:                                     # idea 6A: losses of the energy balance, averages over n
+        nbar = lambda f: np.sum(n_v * f * Vcv) / np.sum(n_v * Vcv)
+        P_loss = st["n_O"] * (st["e6"]["coll"].sum() + st["e6"]["wall"].sum())
+        nu_iz = nbar(n_n * K_iz(st["Te_x"]))
+        st.update(P_loss=P_loss, nu_iz=nu_iz, tau_p=1 / nu_iz, nu_en=nbar(nu_en), E_T=P_loss / (e * nu_iz * np.sum(4 * np.pi * n_v * Vcv)))
     return st
 
 
 def summary(st, name):
-    return (f"{name}: Te = {st['Te']:.2f} eV, n_max = {st['n_O']:.2e} m^-3, B_w = {1e4 * st['B_w']:.2f} G, "
+    Ts = f"{st['Te']:.2f} eV"
+    if "Tq" in st:                                       # idea 6A: effective Te, then innermost and outermost surface
+        Ts += f" (Te(psi) {st['Tq'][0]:.2f} core to {st['Tq'][-1]:.2f} edge, max {st['Tq'].max():.2f})"
+    return (f"{name}: Te = {Ts}, n_max = {st['n_O']:.2e} m^-3, B_w = {1e4 * st['B_w']:.2f} G, "
             f"w_e/w = {st['we'].min() / st['w_rmf']:.4f}-{st['we'].max() / st['w_rmf']:.4f}, Ip = {st['Ip']:.0f} A, "
             f"Rs = {100 * st['Rs']:.1f} cm, Phi = {1e6 * st['Phi']:.1f} uWb, Bz(0,0) = {st['Bz0']:.1f} G, "
             f"dBz(sensor) = {st['dBz_sensor']:+.1f} G, P_loss = {st['P_loss']:.3g} W, P_rmf = {st['P_rmf']:.3g} W, "
