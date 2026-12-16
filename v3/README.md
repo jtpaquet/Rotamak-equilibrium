@@ -2,10 +2,10 @@
 
 An exploration of v3 in cumulative "ideas"; each one builds on the previous one. All ideas share `v3_core.py`
 (the solver, options in `IDEAS[k]`) and `v3_plots.py`. Every idea has its own script and PDF, with the vacuum state,
-the final state, a comparison with v2 and the idea's own plots. `v3_summary.pdf` has one page per idea. `v3_overview.pdf` is the short version: v0, v1, v2, then one page per idea with the idea, the method and the result in one line each above its main plots.
+the final state, a comparison with v2 and the idea's own plots. `v3_overview.pdf` has one page per model: v0, v1, v2,
+then each idea with the idea, the method and the result in one line each above its main plots.
 
 ```
-python v3/v3_summary.py                   # one page per idea (about 2 min; idea 8's page needs v3_idea8_scan.json)
 python v3/v3_overview.py                  # v0, v1, v2 + one line per idea (about 2 min; needs the idea 8 and 9 JSON files)
 python v3/v3_idea1_particle_balance.py    # each idea: its own PDF (idea 5 runs scans, about 10 min)
 python v3/v3_idea7_rmf_formation.py       # PDF + two videos (about 15 min, needs ffmpeg)
@@ -27,10 +27,10 @@ Requirements: numpy, scipy, matplotlib; numba for ideas 7–8 (`v3_rmf_time.py`)
 | 6 | `v3_idea6_closed_energy` | **6C**: the n = 1 RMF current closes inside the vessel (∇·J = 0, J·n = 0 at the walls, magnetised-electron tensor along the bias field, solved with A_z; checked against the analytic finite cylinder in `v3_idea6C_closure_check`). **6A**: Te(ψ) from the electron energy balance on each flux surface (`v3_idea6A_energy_check`). | B_ω needed 2.29 G (6C alone 2.05 G): the closed current carries less J_z, so idea 5's agreement with the antenna was partly luck (now 40 % above the b-dot). Te(ψ) 1.4–1.8 eV. Ip −13 A: unchanged. |
 | 7 | `v3_idea7_rmf_formation` | NumericalRMF (Milroy 1999: Hall term, fixed ions) ported to physical units with idea 5's n(r) and η(r) (`v3_rmf_time.py`, numba; matches `rmf_solver.py` to 2e-4). The driven current is put in the real geometry with the coils at each time step. Videos `v3_idea7_qrex.mp4`, `v3_idea7_frc.mp4`. | Shot 4931 (1.47 G): γ = 0.25 against γ_c = 3.6; Ip −8 A in about one RMF period, no FRC. 30 G: the field reverses within about half a period (Ip −627 A, Bz(0,0) −3.2 G), but would absorb 23 kW. Density frozen at the 600 W value: only 50 mTorr reverses (from 20 G). |
 | 8 | `v3_idea8_self_consistent` | Idea 7, but the density follows the power the RMF deposits (idea 5 solved with P_in = P_abs of the RMF column). | Shot 4931: the RMF deposits 335 W (n_max 9.2e17, Ip −9 A). Reversal: 5 mTorr from 24 G (147 A of antenna current, 38 kW), 10 mTorr from 32 G (78 kW); none up to 50 G at 20 and 50 mTorr. With the density frozen (idea 7) 50 mTorr reversed first; with the density following the power it is the worst: the collisions grow with n. Low pressure wins (hotter, less collisional). Reversal needs ≥ 60× the 600 W supply. |
-| 9 | `v3_idea9_formation` | The formation in time on the plasma time scale: the density grows from a seed as the RMF ionises the gas, dP/dt = (P_abs − P)/τ_p with P = e E_T N/τ_p, on a table of idea-8 states. Videos `v3_idea9_qrex.mp4`, `v3_idea9_frc.mp4`. | Shot 4931: the density rises with τ_p ≈ 1.1 ms and settles in ≈ 9 ms at 9e17 m⁻³, Ip −8 A. 30 G at 5 mTorr: P_abs grows faster than P, the density runs away in ≈ 0.3 ms, the field reverses at 0.23 ms and the current **overshoots** to −3.8 kA (Bz(0,0) −105 G) while the plasma is dense enough to carry it and still collisionless enough to follow the RMF; then the collisions catch up and it settles at idea 8's state (−0.7 kA, −3.6 G) within 1 ms. |
+| 9 | `v3_idea9_formation` | The formation in time on the plasma time scale: the density grows from a seed as the RMF ionises the gas, dP/dt = (P_abs − P)/τ_p with P = e E_T N/τ_p, on a table of idea-8 states. Videos `v3_idea9_qrex.mp4`, `v3_idea9_frc.mp4`. | Shot 4931: the density rises with τ_p ≈ 1.1 ms and settles in ≈ 9 ms at 9e17 m⁻³, Ip −8 A. 30 G at 5 mTorr: P_abs grows faster than P, the density runs away in ≈ 0.3 ms, the field reverses at 0.23 ms and the current **overshoots** to −3.7 kA (Bz(0,0) −101 G) while the plasma is dense enough to carry it and still collisionless enough to follow the RMF; then the collisions catch up and it settles at idea 8's state (−0.7 kA, −3.6 G) within 1 ms. |
 
-Not kept: **6B**, stepwise ionisation through the argon metastables (branch `idea6B-metastable`): 4–19 % of the
-ionisation, Te almost unchanged.
+Not kept: **6B**, stepwise ionisation through the argon metastables: 4–19 % of the ionisation, Te almost unchanged
+(prototype discarded).
 
 ## Findings
 

@@ -4,11 +4,12 @@ how it is done and the result in one line each, above the idea's main plots.
 Run:  python v3/v3_overview.py   ->  v3/v3_overview.pdf   (about 2 minutes; the pages of ideas 8 and 9 are drawn from
       v3_idea8_scan.json and v3_idea9_traces.json, which their scripts write)
 """
+import numpy as np
 import matplotlib.pyplot as plt
+from PIL import Image
 from matplotlib.backends.backend_pdf import PdfPages
 import v3_core as c
 import v3_plots as vp
-import v3_summary as vs
 import v3_idea7_rmf_formation as i7
 import v3_idea8_self_consistent as i8
 import v3_idea9_formation as i9
@@ -87,11 +88,35 @@ FIGURES = {"v0": "v0_gs_free_boundary.png", "v1": "v1_gs_free_boundary.png", "v2
 
 
 def figure_page(pdf, png, head):
+    """v0-v2: the repository's figure, embedded as is (no resampling: a third of the size and sharp)."""
     fig = plt.figure(figsize=(14, 8.5))
     ax = fig.add_axes([0.01, 0.01, 0.98, 0.83])
-    ax.imshow(plt.imread(png)); ax.axis("off")
+    ax.imshow(np.asarray(Image.open(png).convert("RGB")), interpolation="none"); ax.axis("off")
     vp.header(fig, *head)
     pdf.savefig(fig); plt.close(fig)
+
+
+def idea_page(pdf, k, s, p, v2):
+    """Ideas 1-6: vacuum, final state and v2 side by side, midplane cuts, rotation profile and key numbers."""
+    fig, gs = vp.new_page(2, 4, height_ratios=[1.5, 1], width_ratios=[1, 1, 1, 1.3])
+    vp.flux_maps(fig, gs, [
+        ("Vacuum (coils only)", s["psi_vac"], None),
+        (f"Idea {k}: I$_p$ = {s['Ip']:.0f} A, n$_{{max}}$ = {s['n_O']:.2g} m$^{{-3}}$", s["psi"], s["n"]),
+        (f"v2: I$_p$ = {v2['Ip']:.0f} A, n$_{{max}}$ = {v2['n_O']:.2g} m$^{{-3}}$", v2["psi"], v2["n"])], 0.7)
+    lines = vp.compared(s, v2, p, f"idea {k}", f"idea {k - 1}")
+    ax = fig.add_subplot(gs[0, 3])
+    vp.midplane(ax, lines, "Jt", xlim=(0, 17)); ax.axhline(0, color="0.75", lw=0.7)
+    ax = fig.add_subplot(gs[1, 0])
+    vp.midplane(ax, [(vp.vacuum(s), "vacuum", dict(ls="--", color=vp.C_VAC))] + lines, "Bz")
+    ax.axhline(0, color="0.75", lw=0.7); ax.axvline(100 * c.Rv, color="k", ls=":", lw=0.8)
+    ax.legend(frameon=False, fontsize=7.5)
+    ax = fig.add_subplot(gs[1, 1])
+    top = max(x["n"].max() for x, _, _ in lines)
+    vp.midplane(ax, lines, "n", ylim=(top * 3e-4, top * 2))
+    vp.rotation_profile(fig.add_subplot(gs[1, 2]), lines, title="Electron rotation")
+    keep = ("Te", "n_max", "B_w", "w_e", "Ip", "Phi", "Bz(0,0)", "dBz", "P absorbed", "share of grad p")
+    vp.state_table(fig.add_subplot(gs[1, 3]), lines[::-1], keep, lw=0.4)
+    vp.finish(pdf, fig, "", PAGES[k])
 
 
 def main():
@@ -104,7 +129,7 @@ def main():
         for k in range(1, 7):
             s = c.solve(c.IDEAS[k])
             print(c.summary(s, f"idea {k}"), flush=True)
-            vs.page(pdf, k, s, prev, v2, head=PAGES[k])
+            idea_page(pdf, k, s, prev, v2)
             prev = s
         i7.summary_page(pdf, i7.run_cases(periods=3, fpp=4), head=PAGES[7])
         i8.summary_page(pdf, *i8.load_scan(), head=PAGES[8])

@@ -28,7 +28,7 @@ CASES = {"qrex": dict(p=50, Bw=i7.B_ANT, P_seed=60.0, label=f"Q-REX: B$_\\omega$
          "frc": dict(p=5, Bw=30.0, P_seed=100.0, label="B$_\\omega$ = 30 G, Ar 5 mTorr")}
 STEP = 1.35                                  # ratio of successive P on the table
 NFRAMES, FPS = 150, 25                       # video: 6 s
-TRACES = c.HERE / "v3_idea9_traces.json"     # time traces, for v3_summary
+TRACES = c.HERE / "v3_idea9_traces.json"     # time traces, for v3_overview
 CACHE = c.HERE / "v3_idea9_cases.pkl"        # the computed cases (not in git): --replot redraws without recomputing
 
 
@@ -196,7 +196,7 @@ def save_traces(cases):
 
 
 def summary_page(pdf, head=None):
-    """One page for v3_summary, from the saved time traces (with head, v3_overview: the traces only)."""
+    """Summary page, from the saved time traces (with head, v3_overview: the traces only)."""
     d = json.loads(TRACES.read_text())
     fig, gs = vp.new_page(2, 2) if head else vp.new_page(2, 3, width_ratios=[1, 1, 1.1])
     for j, (key, lab, fac, sc) in enumerate((("n_O", "n$_{max}$ (m$^{-3}$)", 1, "log"), ("P_abs", "RMF power absorbed (W)", 1, "log"),

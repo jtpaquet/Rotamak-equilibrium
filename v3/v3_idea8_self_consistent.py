@@ -24,7 +24,7 @@ SUPPLY = 600.0                              # RMF supply limit [W]
 PRESSURES = (5, 10, 20, 50)                 # mTorr (at 2 mTorr idea 5 fails below about 100 W)
 BWS = (i7.B_ANT, 3, 5, 10, 20, 30, 50)      # vacuum RMF amplitude [G]
 PERIODS = 12                                # RMF periods to steady state (idea 7)
-SCAN = c.HERE / "v3_idea8_scan.json"        # the scan, saved for v3_summary
+SCAN = c.HERE / "v3_idea8_scan.json"        # the scan, saved for v3_overview
 
 
 def driven(st5, Bw, periods=PERIODS):
@@ -193,7 +193,7 @@ def state_page(pdf, s, label):
 
 
 def summary_page(pdf, sc, fr, pressures=PRESSURES, Bws=BWS, head=None):
-    """One page for v3_summary: the scan, the threshold, and the conclusion (with head, v3_overview: |Ip| instead)."""
+    """Summary page: the scan, the threshold, and the conclusion (with head, v3_overview: |Ip| instead)."""
     fig, gs = vp.new_page(1, 3, width_ratios=[1, 1, 1] if head else [1, 1, 0.9])
     cols = dict(zip(pressures, ("#7c3aed", "#0891b2", "#16a34a", "#1f4e79")))
     panels = (("Bz0", "B$_z$(0,0) (G), steady", 1), ("P", "Absorbed RMF power (W)", 1))

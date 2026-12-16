@@ -206,9 +206,9 @@ def validation_page(pdf):
     return np.max(np.abs(a[:m] / ar[:m] - 1)[5:])
 
 
-def summary_page(pdf, cases, head=None):
-    """One page for v3_summary: final state of both cases, the Q-REX vacuum, and the time traces. With head (v3_overview)
-    the notes are replaced by the RMF field lines of the reversed case."""
+def summary_page(pdf, cases, head):
+    """Overview page (v3_overview): final state of both cases, the Q-REX vacuum, the RMF field lines of the reversed case
+    and the time traces."""
     fig, gs = vp.new_page(2, 4, height_ratios=[1.6, 1], width_ratios=[1, 1, 1, 1.3])
     st = cases["qrex"]["st"]
     ax = fig.add_subplot(gs[0, 0]); vp.flux_map(ax, st["psi_vac"], None, "Vacuum (coils only)"); ax.set_ylabel("z (cm)")
@@ -218,21 +218,9 @@ def summary_page(pdf, cases, head=None):
         Jmax = max(np.abs(f["Jt"]).max() for f in cs["frames"]) or 1.0
         map_2d(ax, cs, len(cs["t"]) - 1, Jmax, title=False)
         ax.set_title(f"{cs['label']}\nI$_p$ = {cs['Ip'][-1]:.0f} A, B$_z$(0,0) = {cs['Bz0'][-1]:.1f} G", fontsize=9); ax.set_ylabel("")
-    ax = fig.add_subplot(gs[0, 3])
-    q, f = cases["qrex"], cases["frc"]
-    gq, lq = gamma_lambda(q["col"]); gf, _ = gamma_lambda(f["col"])
-    if head:
-        rmf_panel(ax, f, -1); ax.set_title(f"RMF field lines, {f['Bw']:.0f} G, end (blue: density)", fontsize=9)
-    txt = (f"What changed\n- NumericalRMF's time-dependent RMF penetration (Milroy 1999,\n  Hall term, fixed ions) ported into v3 "
-           f"with eta(r) and n(r)\n  from idea 5. The driven current is put in the real\n  geometry with the bias coils at each step.\n\n"
-           f"Result\n- Shot 4931's RMF ({B_ANT:.2f} G): gamma = {gq:.2f}, lambda = {lq:.1f},\n  gamma_c = {gamma_c(lq):.1f}. "
-           f"Half the RMF reaches the axis but\n  the electrons are too collisional to follow it:\n  omega_e/omega = 1-3 %, "
-           f"I_p = {q['Ip'][-1]:.0f} A. No FRC.\n"
-           f"- {f['Bw']:.0f} G (gamma = {gf:.1f}): the RMF penetrates in about\n  one period, the electrons co-rotate, "
-           f"I_p = {f['Ip'][-1]:.0f} A,\n  B_z(0,0) = {f['Bz0'][-1]:.1f} G: an FRC. It needs about\n"
-           f"  {f['P_abs'][-1] / 1e3:.0f} kW at this density (Q-REX: 0.6 kW).\n- Videos: v3_idea7_qrex.mp4, v3_idea7_frc.mp4")
-    if not head:
-        ax.axis("off"); ax.text(0, 1, txt, va="top", ha="left", fontsize=8.5, transform=ax.transAxes, linespacing=1.35)
+    f = cases["frc"]
+    rmf_panel(fig.add_subplot(gs[0, 3]), f, -1)
+    fig.axes[-1].set_title(f"RMF field lines, {f['Bw']:.0f} G, end (blue: density)", fontsize=9)
     for j, (key, lab, fac) in enumerate((("Bz0", "B$_z$(0,0) (G)", 1), ("Ip", "|I$_p$| (A)", -1), ("P_abs", "RMF power (kW)", 1e-3))):
         ax = fig.add_subplot(gs[1, j])
         for kk, sty in (("qrex", dict(color=vp.C_V2)), ("frc", dict(color=vp.C_NEW))):
@@ -247,7 +235,7 @@ def summary_page(pdf, cases, head=None):
         ax.plot(100 * col.R * col.r, rt.omega_ratio(col, cs["B"][-1]), **sty)
         ax.plot(100 * col.R * col.r, col.B_perp(cs["A"][-1])[0], ls="--", **sty)
     ax.set(xlabel="r (cm)", title="$\\omega_e/\\omega$ (solid), |B$_r$|/B$_\\omega$ (dashed), end", ylim=(0, 1.1))
-    vp.finish(pdf, fig, "v3 idea 7: RMF penetration in time (NumericalRMF model) on the idea-5 plasma, 50 mTorr", head, fontsize=11)
+    vp.finish(pdf, fig, "", head)
 
 
 def run_cases(periods=PERIODS, fpp=FPP):
